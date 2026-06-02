@@ -18,7 +18,6 @@
 ║  service cloud.firestore {                                       ║
 ║    match /databases/{database}/documents {                       ║
 ║                                                                  ║
-║      // Config: any auth can read; only known users can write    ║
 ║      match /settings/config {                                    ║
 ║        allow read: if request.auth != null;                      ║
 ║        allow write: if request.auth != null && (                 ║
@@ -27,7 +26,6 @@
 ║        );                                                        ║
 ║      }                                                           ║
 ║                                                                  ║
-║      // Data: only allowedUids can read/write                    ║
 ║      match /savings/{document} {                                 ║
 ║        allow read, write: if request.auth != null &&             ║
 ║          request.auth.uid in                                     ║
@@ -41,24 +39,55 @@
 
 <style>
 /* ═══════════════════════════════════════════════════
-   DESIGN TOKENS — WCAG AA enforced
+   DESIGN TOKENS v3.0 — WCAG AA enforced
    ═══════════════════════════════════════════════════ */
 :root {
   --bg:    #07070f;
   --bg2:   #0e0e1c;
   --sur:   rgba(255,255,255,.055);
+  --sur2:  rgba(255,255,255,.035);
   --brd:   rgba(255,255,255,.09);
+  --brd2:  rgba(255,255,255,.14);
   --text:  #f1f1fa;
   --sub:   #9ca3af;
   --dim:   #6b7b8e;
   --red:   #f87171;
   --warn:  #fbbf24;
   --green: #4ade80;
+  --blue:  #60a5fa;
   --today-bg:  rgba(239,68,68,.14);
   --today-acc: #ef4444;
   --c0:#818cf8; --c1:#fbbf24; --c2:#34d399;
   --c3:#f472b6; --c4:#60a5fa; --c5:#a78bfa;
+  --radius-sm: 8px; --radius-md: 14px; --radius-lg: 20px;
+  --t-fast: .18s; --t-med: .3s; --t-slow: .55s;
+  --card-shadow: 0 2px 12px rgba(0,0,0,.2);
+  --card-glow: inset 0 1px 0 rgba(255,255,255,.06);
 }
+/* Light theme */
+[data-theme="light"] {
+  --bg:    #f0f1f5;
+  --bg2:   #ffffff;
+  --sur:   rgba(0,0,0,.04);
+  --sur2:  rgba(0,0,0,.025);
+  --brd:   rgba(0,0,0,.08);
+  --brd2:  rgba(0,0,0,.12);
+  --text:  #1a1a2e;
+  --sub:   #6b7280;
+  --dim:   #9ca3af;
+  --card-shadow: 0 2px 8px rgba(0,0,0,.06);
+  --card-glow: inset 0 1px 0 rgba(255,255,255,.8);
+}
+[data-theme="light"] .log-tbl thead th { background:var(--bg2); }
+[data-theme="light"] .td-day { background:var(--bg); box-shadow:-2px 0 6px rgba(0,0,0,.06); }
+[data-theme="light"] .today-row td:not(.td-day) { background:rgba(239,68,68,.06); }
+[data-theme="light"] #bottom-nav { background:rgba(255,255,255,.97); }
+[data-theme="light"] .sheet-box { background:var(--bg2); border-color:var(--brd); }
+[data-theme="light"] .modal-box { background:var(--bg2); border-color:var(--brd); }
+[data-theme="light"] #screen-login { background:var(--bg); background-image:radial-gradient(ellipse 70% 50% at 50% 0%, rgba(129,140,248,.08) 0%, transparent 65%); }
+[data-theme="light"] #overlay-loading { background:var(--bg); }
+[data-theme="light"] .spinner { border-color:rgba(0,0,0,.1); border-top-color:#818cf8; }
+[data-theme="light"] #screen-locked { background:var(--bg); }
 
 /* ── Reset ─────────────────────────────────────── */
 *, *::before, *::after { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
@@ -67,10 +96,31 @@ body {
   font-family:'Cairo',sans-serif;
   color:var(--text);
   min-height:100vh;
-  /* 74px bottom padding = nav bar clearance */
   padding:14px 11px 74px;
+  transition: background var(--t-med), color var(--t-med);
 }
 .wrap { max-width:500px; margin:0 auto; }
+
+/* ── Toast ──────────────────────────────────────── */
+#toast-wrap {
+  position:fixed; top:12px; left:50%; transform:translateX(-50%);
+  z-index:500; display:flex; flex-direction:column; gap:6px;
+  pointer-events:none; width:92%; max-width:420px;
+}
+.toast {
+  padding:11px 14px; border-radius:12px; font-size:.76rem; font-weight:700;
+  color:#fff; pointer-events:auto; display:flex; align-items:center; gap:8px;
+  animation:toastIn .35s cubic-bezier(.22,1,.36,1);
+  box-shadow:0 6px 20px rgba(0,0,0,.3);
+}
+.toast.out { animation:toastOut .3s ease forwards; }
+.toast-ok   { background:rgba(34,197,94,.92); }
+.toast-err  { background:rgba(239,68,68,.92); }
+.toast-info { background:rgba(99,102,241,.92); }
+.toast-warn { background:rgba(245,158,11,.92); }
+.toast-undo { cursor:pointer; opacity:.85; text-decoration:underline; margin-right:auto; }
+@keyframes toastIn  { from{opacity:0;transform:translateY(-18px)} to{opacity:1;transform:translateY(0)} }
+@keyframes toastOut { to{opacity:0;transform:translateY(-18px)} }
 
 /* ── Connection Banner ─────────────────────────── */
 #conn-banner {
@@ -99,17 +149,26 @@ body {
   padding:7px 11px; border-radius:99px;
   border:1px solid var(--brd); background:var(--sur);
   color:var(--sub); font-family:inherit; font-size:.72rem; font-weight:700;
-  cursor:pointer; white-space:nowrap; transition:all .18s;
+  cursor:pointer; white-space:nowrap; transition:all var(--t-fast);
 }
-.ibtn:hover    { color:var(--text); border-color:rgba(255,255,255,.2); }
+.ibtn:hover    { color:var(--text); border-color:var(--brd2); }
 .ibtn.accent   { background:rgba(129,140,248,.12); border-color:rgba(129,140,248,.25); color:#818cf8; }
 .ibtn:disabled { opacity:.4; cursor:not-allowed; }
 
-/* ── Card ──────────────────────────────────────── */
+/* ── Card (glassmorphism v3) ────────────────────── */
 .card {
   background:var(--sur); border:1px solid var(--brd);
-  border-radius:14px; padding:14px; margin-bottom:10px;
+  border-radius:var(--radius-md); padding:14px; margin-bottom:10px;
+  box-shadow: var(--card-shadow), var(--card-glow);
+  backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px);
+  transition: transform var(--t-fast), box-shadow var(--t-fast), background var(--t-med), border-color var(--t-med);
 }
+.card:hover { transform:translateY(-1px); box-shadow:0 4px 18px rgba(0,0,0,.25), var(--card-glow); }
+
+/* ── Screen transitions ────────────────────────── */
+.screen-panel { display:none; }
+.screen-panel.active-screen { display:block; animation:fadeIn .25s ease; }
+@keyframes fadeIn { from{opacity:0;transform:translateY(6px)} to{opacity:1;transform:translateY(0)} }
 
 /* ── Grand Progress ────────────────────────────── */
 .prog-row  { display:flex; justify-content:space-between; align-items:center; margin-bottom:9px; }
@@ -118,7 +177,14 @@ body {
 .prog-pct  { font-size:.95rem; font-weight:900; }
 .prog-tgt  { font-size:.68rem; color:var(--dim); }
 .bar       { height:7px; background:rgba(255,255,255,.06); border-radius:99px; overflow:hidden; }
-.bar-fill  { height:100%; border-radius:99px; background:linear-gradient(90deg,#818cf8,#34d399); transition:width .55s ease; }
+.bar-fill  {
+  height:100%; border-radius:99px;
+  background:linear-gradient(90deg,#818cf8,#34d399);
+  background-size:200% 100%;
+  transition:width var(--t-slow) ease;
+  animation:shimmer 2.5s ease infinite;
+}
+@keyframes shimmer { 0%{background-position:200% 0} 100%{background-position:-200% 0} }
 .prog-foot { display:flex; justify-content:space-between; font-size:.68rem; color:var(--dim); margin-top:5px; }
 .red { color:var(--red); font-weight:700; }
 
@@ -129,6 +195,7 @@ body {
 .sub-card {
   flex:0 0 186px; background:var(--sur); border:1px solid var(--brd);
   border-radius:13px; padding:12px 11px; border-top:3px solid transparent;
+  backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px);
 }
 .sub-name-row { display:flex; align-items:center; justify-content:space-between; margin-bottom:8px; gap:4px; }
 .sub-name     { font-size:.83rem; font-weight:700; cursor:pointer; display:flex; align-items:center; gap:3px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -191,126 +258,15 @@ body {
   min-height:44px; min-width:86px;
   display:flex; align-items:center; justify-content:center;
   cursor:pointer; font-size:.76rem; font-weight:700;
-  border-radius:8px; transition:filter .12s, transform .1s;
+  border-radius:8px; transition:filter var(--t-fast), transform .1s;
   padding:4px 5px; user-select:none;
 }
 .day-cell.readonly { cursor:default; }
 .day-cell:not(.readonly):hover  { filter:brightness(1.25); }
 .day-cell:not(.readonly):active { transform:scale(.93); }
-/* ── Day-cell semantic states ────────────────────
-   All visual state is driven by class alone —
-   no more inline background/color in JS.
-   ─────────────────────────────────────────── */
-
-/* Genuine progress — paid day that moved the needle */
-.day-cell.dc-progress {
-  background: rgba(74,222,128,.13);
-  color: #4ade80;
-  border: 1px solid rgba(74,222,128,.28);
-}
-
-/* Debt clearance — paid day that went toward erasing debt */
-.day-cell.dc-debt {
-  background: rgba(251,191,36,.10);
-  color: #fbbf24;
-  border: 1px solid rgba(251,191,36,.28);
-}
-
-/* Mixed: payment covered some debt AND some progress */
-.day-cell.dc-mixed {
-  background: rgba(129,140,248,.10);
-  color: #a5b4fc;
-  border: 1px solid rgba(129,140,248,.25);
-}
-
-/* Missed past day — no payment was made */
-.day-cell.dc-missed {
-  background: rgba(248,113,113,.07);
-  color: rgba(248,113,113,.6);
-  border: 1px dashed rgba(248,113,113,.28);
-}
-
-/* Today — not yet paid */
-.day-cell.dc-today {
-  background: transparent;
-  color: var(--today-acc);
-  border: 1px solid rgba(239,68,68,.45);
-}
-
-/* Future — day hasn't arrived yet */
-.day-cell.dc-future {
-  background: transparent;
-  color: var(--dim);
-  border: 1px solid transparent;
-  opacity: .45;
-  cursor: default !important;
-  pointer-events: none;
-}
-
-/* Small badge inside paid cells */
-.dc-badge {
-  display: block;
-  font-size: .5rem;
-  font-weight: 900;
-  letter-spacing: .04em;
-  text-transform: uppercase;
-  opacity: .75;
-  line-height: 1;
-  margin-top: 2px;
-}
-
-/* ── Shared cell tooltip ─────────────────────────
-   Single floating element repositioned by JS.
-   Uses fixed positioning so it escapes overflow
-   hidden containers like the scrollable table.
-   ─────────────────────────────────────────── */
-#cellTip {
-  position: fixed;
-  z-index: 500;
-  pointer-events: none;  /* never blocks clicks */
-  padding: 9px 12px;
-  background: #12122a;
-  border: 1px solid rgba(255,255,255,.13);
-  border-radius: 10px;
-  min-width: 140px;
-  max-width: 200px;
-  box-shadow: 0 6px 24px rgba(0,0,0,.55);
-  font-family: 'Cairo', sans-serif;
-  /* hidden by default */
-  opacity: 0;
-  transform: translateY(4px);
-  transition: opacity .15s, transform .15s;
-}
-#cellTip.tip-visible {
-  opacity: 1;
-  transform: translateY(0);
-}
-.tip-amount {
-  font-size: .88rem;
-  font-weight: 900;
-  color: var(--text);
-  margin-bottom: 3px;
-}
-.tip-type {
-  font-size: .69rem;
-  font-weight: 700;
-  padding: 2px 7px;
-  border-radius: 99px;
-  display: inline-block;
-  margin-bottom: 4px;
-}
-.tip-type.tp-progress { background: rgba(74,222,128,.14);  color: #4ade80; }
-.tip-type.tp-debt     { background: rgba(251,191,36,.14);  color: #fbbf24; }
-.tip-type.tp-mixed    { background: rgba(129,140,248,.14); color: #a5b4fc; }
-.tip-type.tp-missed   { background: rgba(248,113,113,.14); color: #f87171; }
-.tip-type.tp-today    { background: rgba(239,68,68,.14);   color: var(--today-acc); }
-.tip-type.tp-future   { background: rgba(255,255,255,.06); color: var(--dim); }
-.tip-detail {
-  font-size: .67rem;
-  color: var(--sub);
-  line-height: 1.55;
-  margin-top: 3px;
-}
+.day-cell.unpaid { color:var(--dim); }
+.day-cell.paid   { color:var(--text); }
+.day-cell.missed-past { background:rgba(248,113,113,.07)!important; color:rgba(248,113,113,.55)!important; border:1px dashed rgba(248,113,113,.2); }
 
 /* ── Week separator ────────────────────────────── */
 .week-sep td { border-bottom:2px solid rgba(255,255,255,.13)!important; }
@@ -322,25 +278,29 @@ body {
   white-space:nowrap; pointer-events:none;
 }
 
-/* ── Bottom Sheet ──────────────────────────────── */
+/* ── Bottom Sheet (v3: spring slide + swipe) ───── */
 .sheet-ov {
   display:none; position:fixed; inset:0;
   background:rgba(0,0,0,.78); backdrop-filter:blur(6px);
   z-index:100; align-items:flex-end; justify-content:center;
+  opacity:0; transition:opacity var(--t-med);
 }
-.sheet-ov.open { display:flex; }
+.sheet-ov.open { display:flex; opacity:1; }
 .sheet-box {
   background:var(--bg2); border:1px solid rgba(255,255,255,.11);
   border-radius:20px 20px 0 0; padding:16px 18px 42px;
   width:100%; max-width:500px;
+  transform:translateY(100%); transition:transform .35s cubic-bezier(.32,.72,0,1);
+  touch-action:none;
 }
+.sheet-ov.open .sheet-box { transform:translateY(0); }
 .sheet-drag    { width:34px; height:4px; background:rgba(255,255,255,.13); border-radius:99px; margin:0 auto 14px; }
 .sheet-title   { font-size:.96rem; font-weight:700; margin-bottom:3px; }
 .sheet-hint    { font-size:.73rem; color:var(--sub); margin-bottom:13px; }
 .sheet-def     {
   width:100%; padding:13px; border-radius:11px; border:none;
   font-family:inherit; font-size:.9rem; font-weight:700; color:#fff;
-  margin-bottom:11px; cursor:pointer; transition:opacity .18s;
+  margin-bottom:11px; cursor:pointer; transition:opacity var(--t-fast);
 }
 .sheet-def:hover { opacity:.85; }
 .sheet-div     { display:flex; align-items:center; gap:8px; font-size:.68rem; color:var(--dim); margin-bottom:10px; }
@@ -356,81 +316,6 @@ body {
 .sheet-save  { padding:12px 15px; border-radius:10px; border:none; background:rgba(255,255,255,.08); color:var(--text); font-family:inherit; font-size:.82rem; font-weight:700; cursor:pointer; }
 .sheet-clear { width:100%; padding:9px; border-radius:10px; border:1px solid rgba(248,113,113,.2); background:rgba(248,113,113,.07); color:#f87171; font-family:inherit; font-size:.76rem; font-weight:700; cursor:pointer; }
 
-/* ── Debt warning row inside bottom sheet ──────
-   Shows when the payer has outstanding debt.
-   Sits between the hint text and the pay button.
-   Hidden by default; JS removes .hidden.         */
-.sheet-debt-warn {
-  display: flex;
-  align-items: flex-start;
-  gap: 9px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: rgba(251,191,36,.08);
-  border: 1px solid rgba(251,191,36,.22);
-  margin-bottom: 11px;
-  font-size: .74rem;
-  font-weight: 700;
-  color: #fbbf24;
-  line-height: 1.55;
-}
-.sheet-debt-warn.hidden { display: none; }
-.sheet-debt-warn svg    { flex-shrink: 0; margin-top: 1px; }
-
-/* ── Payment feedback toast ─────────────────────
-   Fixed pill that slides up from above the nav
-   bar after a payment is recorded. Never blocks
-   taps (pointer-events: none).
-
-   Lifecycle:
-     JS calls showPaymentFeedback() →
-       sets text + color class →
-       adds .active  (slide-up + fade-in) →
-       after 1.8 s removes .active (fade-out)     */
-#payToast {
-  position: fixed;
-  bottom: 78px;          /* clears the 62px nav bar + a gap   */
-  left: 50%;
-  transform: translateX(-50%) translateY(12px);
-  z-index: 500;
-  pointer-events: none;  /* never block taps underneath        */
-
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 9px 16px;
-  border-radius: 99px;
-  font-family: 'Cairo', sans-serif;
-  font-size: .78rem;
-  font-weight: 700;
-  white-space: nowrap;
-
-  /* Default state: invisible and slightly below final position */
-  opacity: 0;
-  transition: opacity .22s ease, transform .22s ease;
-}
-/* Active: slide up into view */
-#payToast.toast-show {
-  opacity: 1;
-  transform: translateX(-50%) translateY(0);
-}
-/* Color variants — applied by showPaymentFeedback() */
-#payToast.toast-debt {
-  background: rgba(251,191,36,.15);
-  border: 1px solid rgba(251,191,36,.35);
-  color: #fbbf24;
-}
-#payToast.toast-progress {
-  background: rgba(129,140,248,.15);
-  border: 1px solid rgba(129,140,248,.35);
-  color: #818cf8;
-}
-#payToast.toast-clear {
-  background: rgba(74,222,128,.13);
-  border: 1px solid rgba(74,222,128,.32);
-  color: #4ade80;
-}
-
 /* ── Modals ────────────────────────────────────── */
 .modal-ov {
   display:none; position:fixed; inset:0;
@@ -442,7 +327,9 @@ body {
   background:var(--bg2); border:1px solid rgba(255,255,255,.1);
   border-radius:18px; padding:22px 20px;
   width:100%; max-width:390px; max-height:86vh; overflow-y:auto;
+  animation:modalIn .25s ease;
 }
+@keyframes modalIn { from{opacity:0;transform:scale(.95)} to{opacity:1;transform:scale(1)} }
 .modal-box::-webkit-scrollbar       { width:3px; }
 .modal-box::-webkit-scrollbar-thumb { background:rgba(255,255,255,.1); border-radius:99px; }
 .modal-title  { font-size:.96rem; font-weight:900; margin-bottom:7px; }
@@ -469,7 +356,7 @@ body {
 .arch-item-title { font-size:.84rem; font-weight:700; margin-bottom:3px; }
 .arch-item-meta  { font-size:.68rem; color:var(--sub); margin-bottom:8px; }
 .arch-item-btns  { display:flex; gap:5px; flex-wrap:wrap; }
-.arch-item-btns button { padding:5px 11px; border-radius:99px; border:1px solid var(--brd); background:var(--sur); color:var(--sub); font-family:inherit; font-size:.68rem; font-weight:700; cursor:pointer; transition:all .18s; }
+.arch-item-btns button { padding:5px 11px; border-radius:99px; border:1px solid var(--brd); background:var(--sur); color:var(--sub); font-family:inherit; font-size:.68rem; font-weight:700; cursor:pointer; transition:all var(--t-fast); }
 .arch-item-btns button:hover { color:var(--text); }
 .arch-view-grid { display:grid; grid-template-columns:repeat(5,1fr); gap:3px; margin-top:8px; }
 .arch-cell      { background:rgba(255,255,255,.03); border-radius:7px; padding:5px 2px; text-align:center; font-size:.63rem; }
@@ -493,25 +380,48 @@ body {
 
 /* ── Action bar ────────────────────────────────── */
 .actions { display:flex; gap:6px; flex-wrap:wrap; justify-content:center; margin-top:8px; }
-.act-btn { padding:8px 13px; border-radius:99px; border:1px solid var(--brd); background:var(--sur); color:var(--sub); font-family:inherit; font-size:.71rem; font-weight:700; cursor:pointer; white-space:nowrap; transition:all .18s; }
-.act-btn:hover        { color:var(--text); border-color:rgba(255,255,255,.22); }
+.act-btn { padding:8px 13px; border-radius:99px; border:1px solid var(--brd); background:var(--sur); color:var(--sub); font-family:inherit; font-size:.71rem; font-weight:700; cursor:pointer; white-space:nowrap; transition:all var(--t-fast); }
+.act-btn:hover        { color:var(--text); border-color:var(--brd2); }
 .act-btn.danger       { border-color:rgba(248,113,113,.22); color:#f87171; }
 .act-btn.danger:hover { background:rgba(248,113,113,.08); }
 
-/* ── Login ─────────────────────────────────────── */
+/* ── Login (v3: particles + glow) ──────────────── */
 #screen-login {
   display:none; position:fixed; inset:0; background:var(--bg);
   align-items:center; justify-content:center; padding:24px;
   background-image:radial-gradient(ellipse 70% 50% at 50% 0%, rgba(129,140,248,.1) 0%, transparent 65%);
+  overflow:hidden;
 }
 #screen-login.visible { display:flex; }
-.login-box   { max-width:320px; width:100%; text-align:center; }
-.login-icon  { font-size:3.2rem; margin-bottom:14px; }
+#screen-login::before, #screen-login::after {
+  content:''; position:absolute; border-radius:50%; pointer-events:none;
+  animation:floatParticle 8s ease-in-out infinite;
+}
+#screen-login::before {
+  width:200px; height:200px; top:-40px; right:-60px;
+  background:radial-gradient(circle, rgba(129,140,248,.12) 0%, transparent 70%);
+  animation-delay:0s;
+}
+#screen-login::after {
+  width:160px; height:160px; bottom:-30px; left:-40px;
+  background:radial-gradient(circle, rgba(52,211,153,.1) 0%, transparent 70%);
+  animation-delay:3s;
+}
+@keyframes floatParticle {
+  0%,100%{transform:translate(0,0) scale(1)} 25%{transform:translate(20px,-30px) scale(1.1)}
+  50%{transform:translate(-10px,20px) scale(.95)} 75%{transform:translate(15px,10px) scale(1.05)}
+}
+.login-box   { max-width:320px; width:100%; text-align:center; position:relative; z-index:1; }
+.login-icon  { font-size:3.2rem; margin-bottom:14px; animation:loginPulse 2s ease-in-out infinite; }
+@keyframes loginPulse { 0%,100%{transform:scale(1)} 50%{transform:scale(1.08)} }
 .login-title {
   font-size:1.55rem; font-weight:900; margin-bottom:8px;
-  background:linear-gradient(100deg,#818cf8,#34d399);
+  background:linear-gradient(100deg,#818cf8,#34d399,#818cf8);
+  background-size:200% auto;
   -webkit-background-clip:text; -webkit-text-fill-color:transparent; background-clip:text;
+  animation:shimmerText 3s linear infinite;
 }
+@keyframes shimmerText { 0%{background-position:0% center} 100%{background-position:200% center} }
 .login-sub   { font-size:.8rem; color:var(--sub); margin-bottom:26px; line-height:1.65; }
 .btn-google  {
   display:flex; align-items:center; justify-content:center; gap:10px;
@@ -519,8 +429,9 @@ body {
   border:1px solid rgba(255,255,255,.12); background:rgba(255,255,255,.07);
   color:var(--text); font-family:inherit; font-size:.88rem; font-weight:700;
   cursor:pointer; transition:all .2s;
+  box-shadow:0 0 0 0 rgba(129,140,248,0);
 }
-.btn-google:hover    { background:rgba(255,255,255,.11); border-color:rgba(255,255,255,.2); }
+.btn-google:hover    { background:rgba(255,255,255,.11); border-color:rgba(255,255,255,.2); box-shadow:0 0 20px rgba(129,140,248,.15); }
 .btn-google:disabled { opacity:.45; cursor:not-allowed; }
 .login-err  { font-size:.74rem; color:var(--red); min-height:18px; margin-top:10px; }
 .login-note { font-size:.67rem; color:var(--dim); margin-top:16px; line-height:1.7; }
@@ -540,10 +451,6 @@ body {
 }
 .spinner { width:22px; height:22px; border:2px solid rgba(255,255,255,.1); border-top-color:#818cf8; border-radius:50%; animation:spin .8s linear infinite; }
 @keyframes spin { to { transform:rotate(360deg); } }
-
-/* ════════════════════════════════════════════════
-   ▼▼▼  v2 NEW STYLES  ▼▼▼
-   ════════════════════════════════════════════════ */
 
 /* ── Locked screen ─────────────────────────────── */
 #screen-locked {
@@ -565,6 +472,7 @@ body {
   display:flex; align-items:center; justify-content:space-around;
   padding:0 4px; padding-bottom:env(safe-area-inset-bottom,0); z-index:50;
 }
+[data-theme="light"] #bottom-nav { background:rgba(255,255,255,.97); }
 .nav-btn {
   display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px;
   padding:5px 0; min-width:80px; flex:1;
@@ -575,10 +483,6 @@ body {
 .nav-btn.active { color:#818cf8; }
 .nav-icon  { font-size:1.25rem; line-height:1; }
 .nav-label { font-size:.59rem; font-weight:700; }
-
-/* ── Screen panels ─────────────────────────────── */
-.screen-panel { display:none; }
-.screen-panel.active-screen { display:block; }
 
 /* ── Personal page ─────────────────────────────── */
 .today-card { padding:16px; }
@@ -598,6 +502,14 @@ body {
 .pay-btn:disabled { opacity:.45; cursor:not-allowed; }
 .pay-btn.is-paid  { background:rgba(129,140,248,.1); border-color:rgba(129,140,248,.3); color:#818cf8; }
 
+/* ── Quote ─────────────────────────────────────── */
+.quote-card {
+  text-align:center; padding:12px 16px; cursor:pointer;
+  font-size:.73rem; color:var(--sub); line-height:1.7;
+  font-style:italic; position:relative;
+}
+.quote-card::before { content:'❝'; position:absolute; top:4px; right:12px; font-size:1.2rem; opacity:.15; font-style:normal; }
+
 /* ── Stats row ─────────────────────────────────── */
 .stats-row { display:flex; gap:9px; margin-bottom:10px; }
 .stat-card { flex:1; text-align:center; padding:14px 10px; margin-bottom:0; }
@@ -606,18 +518,67 @@ body {
 .sc-lbl   { font-size:.62rem; color:var(--sub); margin-bottom:4px; }
 .sc-sub   { font-size:.61rem; color:var(--dim); }
 
+/* ── Prediction row ────────────────────────────── */
+.prediction-row {
+  display:flex; gap:6px; margin-bottom:10px; flex-wrap:wrap;
+}
+.pred-chip {
+  flex:1; min-width:140px; background:var(--sur2); border:1px solid var(--brd);
+  border-radius:10px; padding:8px 10px; font-size:.65rem; color:var(--sub);
+}
+.pred-chip b { color:var(--text); font-size:.74rem; display:block; margin-top:2px; }
+.pred-chip.pace-fast b { color:var(--green); }
+.pred-chip.pace-slow b { color:var(--warn); }
+.pred-chip.pace-ok   b { color:var(--blue); }
+
 /* ── Personal progress ─────────────────────────── */
 .pers-prog-row { display:flex; justify-content:space-between; align-items:baseline; margin-bottom:8px; }
 .pers-prog-paid { font-size:1.2rem; font-weight:900; }
 .pers-prog-paid small { font-size:.62rem; font-weight:400; color:var(--dim); margin-right:2px; }
 .pers-prog-pct  { font-size:.88rem; font-weight:900; }
 
+/* ── Achievements ──────────────────────────────── */
+.ach-scroll { display:flex; gap:8px; overflow-x:auto; padding-bottom:4px; }
+.ach-scroll::-webkit-scrollbar { height:2px; }
+.ach-scroll::-webkit-scrollbar-thumb { background:rgba(255,255,255,.08); border-radius:99px; }
+.ach-badge {
+  flex:0 0 52px; height:52px; border-radius:50%;
+  display:flex; align-items:center; justify-content:center;
+  font-size:1.3rem; border:2px solid transparent;
+  transition:transform var(--t-fast); cursor:pointer; position:relative;
+}
+.ach-badge.earned { border-color:var(--c0); background:rgba(129,140,248,.12); }
+.ach-badge.locked { border-color:var(--brd); background:var(--sur); filter:grayscale(1) opacity(.4); }
+.ach-badge:hover { transform:scale(1.15); }
+.ach-tooltip {
+  display:none; position:absolute; bottom:calc(100% + 8px); left:50%; transform:translateX(-50%);
+  background:var(--bg2); border:1px solid var(--brd); border-radius:9px; padding:6px 10px;
+  font-size:.6rem; color:var(--text); white-space:nowrap; z-index:10;
+  box-shadow:0 4px 12px rgba(0,0,0,.3); font-style:normal; font-weight:700;
+  pointer-events:none;
+}
+.ach-tooltip::after {
+  content:''; position:absolute; top:100%; left:50%; transform:translateX(-50%);
+  border:5px solid transparent; border-top-color:var(--bg2);
+}
+.ach-badge:hover .ach-tooltip { display:block; }
+
+/* ── Batch mode ─────────────────────────────────── */
+.batch-bar {
+  display:none; position:fixed; bottom:68px; left:0; right:0;
+  background:var(--bg2); border-top:1px solid var(--brd);
+  padding:10px 16px; z-index:55; gap:8px; align-items:center; justify-content:center;
+}
+.batch-bar.open { display:flex; }
+.batch-bar .act-btn { font-size:.74rem; }
+.plt.batch-selected { border-color:#818cf8 !important; background:rgba(129,140,248,.15) !important; }
+
 /* ── Log grid ──────────────────────────────────── */
 .log-grid { display:grid; grid-template-columns:repeat(6,1fr); gap:4px; }
 .plt {
   background:rgba(255,255,255,.04); border:1px solid transparent;
   border-radius:8px; padding:5px 2px; text-align:center;
-  cursor:pointer; transition:filter .12s, transform .1s;
+  cursor:pointer; transition:filter var(--t-fast), transform .1s, border-color var(--t-fast);
 }
 .plt:hover  { filter:brightness(1.3); }
 .plt:active { transform:scale(.92); }
@@ -626,38 +587,6 @@ body {
 .plt.plt-today  { border-color:#ef4444; }
 .plt-day { font-size:.57rem; color:var(--dim); margin-bottom:2px; line-height:1; }
 .plt-amt { font-size:.65rem; font-weight:700; line-height:1; }
-
-/* ── Behavioral Nudge Card ─────────────────────── */
-/*
-   A single card that holds ONE contextual message.
-   The border-right uses a "mood color" injected by JS
-   so the card's accent changes with every state.
-*/
-.nudge-card {
-  display: none;          /* hidden until JS decides there's something to say */
-  margin-bottom: 10px;
-  padding: 13px 15px;
-  border-right: 3px solid transparent;
-  border-radius: 14px;
-  background: var(--sur);
-  border-top: 1px solid var(--brd);
-  border-bottom: 1px solid var(--brd);
-  border-left: 1px solid var(--brd);
-  transition: border-color .3s;
-}
-.nudge-card.visible { display: block; }
-.nudge-icon    { font-size: 1.25rem; margin-bottom: 5px; line-height: 1; }
-.nudge-headline {
-  font-size: .88rem;
-  font-weight: 900;
-  line-height: 1.3;
-  margin-bottom: 4px;
-}
-.nudge-detail {
-  font-size: .72rem;
-  color: var(--sub);
-  line-height: 1.6;
-}
 
 /* ── Settings screen ───────────────────────────── */
 .sec-title { font-size:.79rem; font-weight:700; color:var(--sub); margin-bottom:12px; padding-bottom:8px; border-bottom:1px solid var(--brd); }
@@ -668,250 +597,50 @@ body {
 .admin-badge-role  { font-size:.85rem; font-weight:700; color:#818cf8; }
 .admin-badge-email { font-size:.69rem; color:var(--sub); margin-top:2px; }
 
-/* ── Behavioral Messages ───────────────────────── */
-/* Container sits between the today-card and stats row.
-   Each message is a colored pill-row that auto-updates. */
-#behavioralMessages { margin-bottom: 10px; }
-#behavioralMessages:empty { display: none; }
+/* ── Theme toggle ──────────────────────────────── */
+.theme-row { display:flex; align-items:center; justify-content:space-between; margin-bottom:8px; }
+.theme-row-label { font-size:.74rem; font-weight:700; color:var(--sub); }
+.theme-switch {
+  width:42px; height:24px; border-radius:99px; border:none;
+  background:var(--brd); cursor:pointer; position:relative;
+  transition:background var(--t-fast);
+}
+.theme-switch::after {
+  content:''; position:absolute; top:3px; left:3px;
+  width:18px; height:18px; border-radius:50%; background:#fff;
+  transition:transform var(--t-fast);
+}
+.theme-switch.active { background:#818cf8; }
+.theme-switch.active::after { transform:translateX(18px); }
 
-.bmsg {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 11px 13px;
-  border-radius: 12px;
-  border: 1px solid transparent;
-  margin-bottom: 7px;
-  animation: bmsgIn .3s ease;
-}
-.bmsg:last-child { margin-bottom: 0; }
-@keyframes bmsgIn {
-  from { opacity: 0; transform: translateY(-5px); }
-  to   { opacity: 1; transform: translateY(0); }
-}
-.bmsg-icon { font-size: 1.1rem; flex-shrink: 0; line-height: 1.4; }
-.bmsg-body { flex: 1; }
-.bmsg-text {
-  font-size: .78rem;
-  font-weight: 700;
-  line-height: 1.5;
-}
-.bmsg-sub {
-  font-size: .67rem;
-  margin-top: 2px;
-  opacity: .75;
-}
+/* ── Role-based visibility ────────────────────── */
+.admin-only         { display:none !important; }
+.admin-only.visible { display:revert !important; }
 
-/* Severity variants */
-.bmsg-danger  { background: rgba(248,113,113,.08); border-color: rgba(248,113,113,.22); color: #f87171; }
-.bmsg-warn    { background: rgba(251,191,36,.07);  border-color: rgba(251,191,36,.22);  color: #fbbf24; }
-.bmsg-success { background: rgba(74,222,128,.07);  border-color: rgba(74,222,128,.2);   color: #4ade80; }
-.bmsg-info    { background: rgba(129,140,248,.08); border-color: rgba(129,140,248,.22); color: #818cf8; }
-
-/* ── Payment feedback toast ─────────────────────
-   Floats above the bottom nav, auto-dismisses.
-   Two variants: .toast-debt (amber) and
-   .toast-progress (green).
-   Animation: slides up from below, fades out.
-   ─────────────────────────────────────────── */
-#payToast {
-  position: fixed;
-  bottom: 76px;              /* sit above the 62px nav bar */
-  left: 50%;
-  transform: translateX(-50%) translateY(12px);
-  z-index: 300;
-
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 11px 18px;
-  border-radius: 99px;       /* pill shape */
-  font-family: 'Cairo', sans-serif;
-  font-size: .82rem;
-  font-weight: 700;
-  white-space: nowrap;
-  pointer-events: none;      /* never blocks taps on UI below */
-
-  /* Invisible by default; JS toggles .toast-show */
-  opacity: 0;
-  transition: opacity .22s ease, transform .22s ease;
+/* ── Confetti ──────────────────────────────────── */
+.confetti-piece {
+  position:fixed; width:8px; height:8px; z-index:600;
+  pointer-events:none; border-radius:2px;
+  animation:confettiFall 2.5s ease-out forwards;
 }
-/* Slide into view */
-#payToast.toast-show {
-  opacity: 1;
-  transform: translateX(-50%) translateY(0);
+@keyframes confettiFall {
+  0%   { opacity:1; transform:translateY(0) rotate(0deg) scale(1); }
+  100% { opacity:0; transform:translateY(100vh) rotate(720deg) scale(.3); }
 }
-/* Amber variant — debt cleared / reduced */
-#payToast.toast-debt {
-  background: rgba(251,191,36,.15);
-  border: 1px solid rgba(251,191,36,.35);
-  color: #fbbf24;
-}
-/* Green variant — real progress made */
-#payToast.toast-progress {
-  background: rgba(74,222,128,.13);
-  border: 1px solid rgba(74,222,128,.32);
-  color: #4ade80;
-}
-
-/* ── Sheet debt warning ──────────────────────────
-   Banner shown inside the bottom sheet whenever
-   the active user has outstanding debt.
-   Hidden by default; openSheet() toggles it.
-   ─────────────────────────────────────────── */
-#sheetDebtWarn {
-  display: flex;
-  align-items: flex-start;
-  gap: 9px;
-  padding: 9px 12px;
-  border-radius: 10px;
-  background: rgba(251,191,36,.08);
-  border: 1px solid rgba(251,191,36,.22);
-  margin-bottom: 11px;
-  font-size: .73rem;
-  font-weight: 700;
-  color: #fbbf24;
-  line-height: 1.55;
-  /* Hidden unless openSheet() reveals it */
-}
-#sheetDebtWarn.hidden { display: none; }
-#sheetDebtWarn svg   { flex-shrink: 0; margin-top: 1px; }
-
-/* ── Comparison card ───────────────────────────── */
-/* Sits between subscriber cards and the chart     */
-.cmp-card {
-  padding: 13px 14px;
-  margin-bottom: 10px;
-}
-.cmp-title {
-  font-size: .72rem; font-weight: 700;
-  color: var(--sub); margin-bottom: 11px;
-  letter-spacing: .03em;
-}
-/* The two side-by-side user columns */
-.cmp-cols {
-  display: grid;
-  grid-template-columns: 1fr auto 1fr;
-  gap: 8px;
-  align-items: center;
-  margin-bottom: 12px;
-}
-.cmp-user {
-  background: rgba(255,255,255,.03);
-  border: 1px solid var(--brd);
-  border-radius: 12px;
-  padding: 11px 10px;
-  text-align: center;
-}
-/* The "winning" user gets a green left-border stripe */
-.cmp-user.cmp-leader {
-  border-color: rgba(74,222,128,.35);
-  border-right: 3px solid #4ade80;   /* RTL: right = prominent side */
-  background: rgba(74,222,128,.04);
-}
-/* The "trailing" user gets a red left-border stripe */
-.cmp-user.cmp-trailer {
-  border-color: rgba(248,113,113,.3);
-  border-left: 3px solid #f87171;
-  background: rgba(248,113,113,.04);
-}
-.cmp-user-name { font-size: .75rem; font-weight: 700; margin-bottom: 5px; }
-.cmp-user-pct  {
-  font-size: 1.45rem; font-weight: 900;
-  line-height: 1; margin-bottom: 4px;
-}
-.cmp-user-paid { font-size: .62rem; color: var(--sub); margin-bottom: 6px; }
-/* Mini progress bar inside each comparison user column */
-.cmp-mini-bar-wrap {
-  height: 4px; background: rgba(255,255,255,.06);
-  border-radius: 99px; overflow: hidden;
-}
-.cmp-mini-bar-fill { height: 100%; border-radius: 99px; transition: width .5s ease; }
-
-/* The VS divider in the middle column */
-.cmp-vs {
-  font-size: .65rem; font-weight: 900;
-  color: var(--dim); text-align: center;
-}
-
-/* Difference lines — each is a pill-like row */
-.cmp-diff-row {
-  display: flex; align-items: center; gap: 8px;
-  font-size: .73rem; font-weight: 700;
-  padding: 8px 11px;
-  background: rgba(255,255,255,.03);
-  border: 1px solid var(--brd);
-  border-radius: 10px;
-  margin-bottom: 6px;
-  line-height: 1.5;
-}
-.cmp-diff-row:last-child { margin-bottom: 0; }
-.cmp-diff-icon { font-size: 1rem; flex-shrink: 0; }
-.cmp-diff-text { color: var(--sub); }
-.cmp-diff-text b { color: var(--text); }
-
-/* Tie state — both users equal */
-.cmp-tie {
-  text-align: center; font-size: .78rem;
-  font-weight: 700; color: var(--warn);
-  padding: 8px;
-}
-
-/* Subscriber card border overrides for rank highlight */
-/* These override the default borderTopColor set by JS */
-.sub-card.rank-first { border: 1px solid rgba(74,222,128,.4) !important; box-shadow: 0 0 0 1px rgba(74,222,128,.15); }
-.sub-card.rank-last  { border: 1px solid rgba(248,113,113,.35) !important; box-shadow: 0 0 0 1px rgba(248,113,113,.12); }
-
-/* ══ TOP SUMMARY SECTION ══════════════════════════
-   Appears at the very top of the "معاً" screen.
-   Shows each user's key numbers at a glance before
-   the grand progress card and comparison section.
-   ═════════════════════════════════════════════ */
-.debt-banner {
-  display: flex; align-items: center; gap: 10px;
-  padding: 11px 14px; border-radius: 12px;
-  background: rgba(248,113,113,.08);
-  border: 1px solid rgba(248,113,113,.28);
-  margin-bottom: 10px;
-  font-size: .78rem; font-weight: 700; color: #f87171; line-height: 1.5;
-}
-.debt-banner.hidden { display: none; }
-.debt-banner-icon   { flex-shrink: 0; }
-
-/* Two-column grid — one card per user */
-.summary-row {
-  display: grid; grid-template-columns: 1fr 1fr;
-  gap: 9px; margin-bottom: 10px;
-}
-.sum-card {
-  background: var(--sur); border: 1px solid var(--brd);
-  border-radius: 14px; padding: 13px 12px;
-  border-top: 3px solid transparent; /* accent color set by JS */
-}
-.sum-name  { font-size: .78rem; font-weight: 900; margin-bottom: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.sum-paid  { font-size: 1.18rem; font-weight: 900; line-height: 1; margin-bottom: 2px; }
-.sum-paid small { font-size: .58rem; font-weight: 400; color: var(--dim); margin-right: 2px; }
-.sum-of    { font-size: .61rem; color: var(--dim); margin-bottom: 9px; }
-.sum-bar-wrap { height: 4px; background: rgba(255,255,255,.06); border-radius: 99px; overflow: hidden; margin-bottom: 9px; }
-.sum-bar-fill { height: 100%; border-radius: 99px; transition: width .55s ease, background .3s; }
-.sum-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
-.sum-stat  { background: rgba(255,255,255,.03); border: 1px solid var(--brd); border-radius: 8px; padding: 6px 7px; text-align: center; }
-.sum-stat-val { font-size: .82rem; font-weight: 900; line-height: 1.2; }
-.sum-stat-lbl { font-size: .55rem; color: var(--dim); margin-top: 2px; }
-/* Debt row inside each user card — red when debt > 0 */
-.sum-debt { display: flex; align-items: center; gap: 5px; margin-top: 7px; padding: 5px 8px; border-radius: 8px; background: rgba(248,113,113,.08); border: 1px solid rgba(248,113,113,.2); font-size: .65rem; font-weight: 700; color: #f87171; }
-.sum-debt.hidden { display: none; }
 </style>
 </head>
 <body>
 
-<!-- ══ LOGIN ══════════════════════════════════════════════ -->
+<!-- ══ TOAST ════════════════════════════════════════════════ -->
+<div id="toast-wrap"></div>
+
+<!-- ══ LOGIN ════════════════════════════════════════════════ -->
 <div id="screen-login">
   <div class="login-box">
     <div class="login-icon">🏦</div>
     <div class="login-title">نظام الادخار</div>
     <div class="login-sub">سجّل دخولك بحساب Google لحماية بياناتك<br>يُزامن لحظياً بينك وبين شريكك</div>
-    <button class="btn-google" id="btnGoogle" onclick="signInGoogle()">
+    <button class="btn-google" id="btnGoogle" onclick="signInGoogle()" aria-label="تسجيل الدخول بحساب Google">
       <svg width="20" height="20" viewBox="0 0 24 24">
         <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
         <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>
@@ -952,10 +681,14 @@ body {
         <div class="hdr-sub">صفحتي الشخصية</div>
       </div>
       <div class="hdr-r">
-        <div class="sync-dot saving" id="syncDot"></div>
+        <button class="ibtn" onclick="shareProgress()" aria-label="مشاركة التقدم" style="padding:5px 8px">📤</button>
+        <div class="sync-dot saving" id="syncDot" role="status" aria-live="polite"></div>
         <div class="avatar" id="userAvatar" onclick="signOutUser()" title="تسجيل الخروج">👤</div>
       </div>
     </div>
+
+    <!-- Quote -->
+    <div class="card quote-card" id="quoteCard" onclick="nextQuote()">❝ <span id="quoteText">—</span></div>
 
     <!-- Today Card -->
     <div class="card today-card">
@@ -965,9 +698,6 @@ body {
       </div>
       <button class="pay-btn" id="personalPayBtn" onclick="openPersonalTodaySheet()" disabled>—</button>
     </div>
-
-    <!-- Dynamic behavioral messages — populated by renderBehavioralMessages() -->
-    <div id="behavioralMessages"></div>
 
     <!-- Streak + Debt -->
     <div class="stats-row">
@@ -981,7 +711,7 @@ body {
         <div class="sc-icon">💸</div>
         <div class="sc-val" id="debtAmt" style="color:var(--green)">0</div>
         <div class="sc-lbl" style="font-size:.59rem">ل.س دين متراكم</div>
-        <div class="sc-sub" id="debtDays">لا ديون 🎉</div>
+        <div class="sc-sub" id="debtDays">لا ديون</div>
       </div>
     </div>
 
@@ -997,61 +727,38 @@ body {
           <div class="pers-prog-pct" id="persProgPct">0%</div>
         </div>
       </div>
-      <div class="bar"><div class="bar-fill" id="persProgBar" style="width:0%;background:var(--c0)"></div></div>
-      <!-- Net-progress completion message — populated by renderPersonalPage() -->
-      <div id="persProgMsg" style="font-size:.72rem;font-weight:700;margin-top:8px;min-height:18px"></div>
+      <div class="bar"><div class="bar-fill" id="persProgBar" style="width:0%;background:var(--c0)" role="progressbar" aria-valuenow="0"></div></div>
     </div>
 
-    <!-- Behavioral Nudge Card — one message at a time, priority-ordered -->
-    <!-- JS populates icon / headline / detail and toggles .visible      -->
-    <div class="nudge-card" id="nudgeCard">
-      <div class="nudge-icon"    id="nudgeIcon">—</div>
-      <div class="nudge-headline" id="nudgeHeadline">—</div>
-      <div class="nudge-detail"   id="nudgeDetail"></div>
+    <!-- Prediction -->
+    <div class="prediction-row" id="predictionRow"></div>
+
+    <!-- Achievements -->
+    <div class="card" style="padding:10px 12px">
+      <div class="chart-lbl" style="margin-bottom:8px">🏆 الإنجازات</div>
+      <div class="ach-scroll" id="achBadges"></div>
     </div>
 
     <!-- Log Grid -->
     <div class="card" style="padding:12px 10px">
-      <div class="chart-lbl" style="margin-bottom:10px">📅 سجل الشهر</div>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+        <span class="chart-lbl" style="margin:0">📅 سجل الشهر</span>
+        <button class="ibtn" id="batchToggleBtn" onclick="toggleBatchMode()" style="font-size:.64rem">تعبئة سريعة</button>
+      </div>
       <div class="log-grid" id="personalLogGrid"></div>
     </div>
   </div><!-- /screen-personal -->
 
-
   <!-- ══ SCREEN: معاً ════════════════════════════════════ -->
   <div id="screen-shared" class="screen-panel wrap">
-    <div id="conn-banner">غير متصل — البيانات تُحفظ محلياً</div>
-
-    <!-- ── TOP SUMMARY ─────────────────────────────────────
-         Debt warning banner (hidden when no debt exists) + 
-         one card per user showing paid / debt / % / remaining.
-         Rendered by renderSummary() on every state update.
-         ─────────────────────────────────────────────────── -->
-    <div class="debt-banner hidden" id="summaryDebtBanner">
-      <div class="debt-banner-icon">
-        <!-- Alert triangle icon -->
-        <svg class="ui-icon" width="18" height="18" viewBox="0 0 24 24" fill="none"
-             stroke="currentColor" stroke-width="2.2"
-             stroke-linecap="round" stroke-linejoin="round">
-          <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/>
-          <line x1="12" x2="12" y1="9" y2="13"/>
-          <line x1="12" x2="12.01" y1="17" y2="17"/>
-        </svg>
-      </div>
-      <span id="summaryDebtMsg">يجب تسديد الديون قبل أن يُحتسب أي مبلغ كتقدم نحو الهدف</span>
-    </div>
-
-    <!-- Two user summary cards -->
-    <div class="summary-row" id="summaryRow">
-      <!-- Populated by renderSummary() — one .sum-card per sub -->
-    </div>
+    <div id="conn-banner">⚠️ غير متصل — البيانات تُحفظ محلياً</div>
     <div class="hdr">
       <div>
         <div class="hdr-title">📊 معاً</div>
         <div class="hdr-sub" id="hdrSub">—</div>
       </div>
       <div class="hdr-r">
-        <button class="ibtn admin-only" id="archBtnH" onclick="openArchiveList()">📦</button>
+        <button class="ibtn admin-only" id="archBtnH" onclick="openArchiveList()" aria-label="الأرشيف">📦</button>
       </div>
     </div>
     <div class="card">
@@ -1065,29 +772,13 @@ body {
           <div class="prog-pct" id="grandPct">0%</div>
         </div>
       </div>
-      <div class="bar"><div class="bar-fill" id="grandBar" style="width:0%"></div></div>
+      <div class="bar"><div class="bar-fill" id="grandBar" style="width:0%" role="progressbar" aria-valuenow="0"></div></div>
       <div class="prog-foot">
         <span>متبقي: <span class="red" id="grandRemain">—</span> ل.س</span>
         <span id="grandDaysLeft" style="color:var(--dim)"></span>
       </div>
     </div>
     <div class="sub-scroll" id="subCards"></div>
-
-    <!-- ══ COMPARISON CARD ══════════════════════════════ -->
-    <!-- Only shown when there are exactly 2 users        -->
-    <div class="card cmp-card" id="cmpCard" style="display:none">
-      <div class="cmp-title">⚔️ المقارنة المباشرة</div>
-
-      <!-- Two-column user comparison -->
-      <div class="cmp-cols" id="cmpCols">
-        <!-- Populated by renderComparison() -->
-      </div>
-
-      <!-- Difference pills -->
-      <div id="cmpDiffs">
-        <!-- Populated by renderComparison() -->
-      </div>
-    </div>
     <div class="card">
       <div class="chart-lbl">📈 التقدم الفعلي مقابل المتوقع</div>
       <canvas id="myChart"></canvas>
@@ -1101,7 +792,6 @@ body {
       </div>
     </div>
   </div><!-- /screen-shared -->
-
 
   <!-- ══ SCREEN: الإدارة (admin only) ════════════════════ -->
   <div id="screen-settings" class="screen-panel wrap">
@@ -1123,11 +813,19 @@ body {
     </div>
 
     <div class="card">
+      <div class="sec-title">🎨 المظهر</div>
+      <div class="theme-row">
+        <span class="theme-row-label">الوضع الفاتح</span>
+        <button class="theme-switch" id="themeSwitch" onclick="toggleTheme()" aria-label="تبديل المظهر"></button>
+      </div>
+    </div>
+
+    <div class="card">
       <div class="sec-title">📅 إعدادات الدورة</div>
       <label class="modal-label">تاريخ بداية الدورة</label>
-      <input class="modal-inp" id="settingsDateInp" type="date" style="margin-bottom:8px">
-      <div class="warn-box" id="settingsDateLock" style="display:none">لا يمكن تغيير التاريخ بعد إدخال بيانات. امسح البيانات أولاً لإعادة الضبط.</div>
-      <button class="act-btn" id="settingsSaveDateBtn" onclick="saveSettingsDate()" style="width:100%;text-align:center;display:flex;align-items:center;justify-content:center;gap:6px">💾 حفظ التاريخ</button>
+      <input class="modal-inp" id="settingsDateInp" type="date" style="margin-bottom:8px" maxlength="10">
+      <div class="warn-box" id="settingsDateLock" style="display:none">🔒 لا يمكن تغيير التاريخ بعد إدخال بيانات.</div>
+      <button class="act-btn" id="settingsSaveDateBtn" onclick="saveSettingsDate()" style="width:100%;text-align:center">💾 حفظ التاريخ</button>
     </div>
 
     <div class="card">
@@ -1146,30 +844,20 @@ body {
       <div id="settingsUsersInfo" style="font-size:.74rem;color:var(--sub);line-height:1.9"></div>
     </div>
 
-    <div class="card">
-      <div class="sec-title">🔧 إصلاح المشاكل</div>
-      <div class="warn-box" style="margin-bottom:10px">
-        إذا لم يتمكن صديقك من الدخول رغم ظهور "1/2" هنا، استخدم هذا الزر لإعادة ضبط إعدادات المستخدمين.
-      </div>
-      <button class="act-btn" style="width:100%;text-align:center" onclick="resetUserConfig()">🔄 إعادة ضبط إعدادات المستخدمين</button>
-    </div>
-
     <input type="file" id="importFile" accept=".json" style="display:none" onchange="importJSON(event)">
   </div><!-- /screen-settings -->
 
-
   <!-- ══ BOTTOM NAV ════════════════════════════════════════ -->
   <nav id="bottom-nav">
-    <button class="nav-btn active" data-screen="personal" onclick="showAppScreen('personal')">
+    <button class="nav-btn active" data-screen="personal" onclick="showAppScreen('personal')" aria-label="صفحتي">
       <span class="nav-icon">👤</span>
       <span class="nav-label">صفحتي</span>
     </button>
-    <button class="nav-btn" data-screen="shared" onclick="showAppScreen('shared')">
+    <button class="nav-btn" data-screen="shared" onclick="showAppScreen('shared')" aria-label="معاً">
       <span class="nav-icon">📊</span>
       <span class="nav-label">معاً</span>
     </button>
-    <!-- Settings tab: admin-only — shown by updateRoleUI() -->
-    <button class="nav-btn admin-only" data-screen="settings" onclick="showAppScreen('settings')">
+    <button class="nav-btn admin-only" data-screen="settings" onclick="showAppScreen('settings')" aria-label="الإدارة">
       <span class="nav-icon">⚙️</span>
       <span class="nav-label">الإدارة</span>
     </button>
@@ -1177,9 +865,15 @@ body {
 
 </div><!-- /app-wrapper -->
 
+<!-- ══ BATCH BAR ══════════════════════════════════════════ -->
+<div class="batch-bar" id="batchBar">
+  <span style="font-size:.72rem;color:var(--sub);font-weight:700" id="batchCount">0 محدد</span>
+  <button class="act-btn accent" onclick="batchPaySelected()">✓ تسجيل المحدد</button>
+  <button class="act-btn" onclick="toggleBatchMode()">إلغاء</button>
+</div>
 
 <!-- ══ MODALS ════════════════════════════════════════════ -->
-<div class="modal-ov" id="modalArchList" onclick="if(event.target===this)closeModal('modalArchList')">
+<div class="modal-ov" id="modalArchList" onclick="if(event.target===this)closeModal('modalArchList')" role="dialog" aria-modal="true">
   <div class="modal-box">
     <div class="modal-title" style="margin-bottom:13px">📦 الأرشيف</div>
     <div id="archListContent"></div>
@@ -1187,7 +881,7 @@ body {
   </div>
 </div>
 
-<div class="modal-ov" id="modalArchView" onclick="if(event.target===this){closeModal('modalArchView');openArchiveList()}">
+<div class="modal-ov" id="modalArchView" onclick="if(event.target===this){closeModal('modalArchView');openArchiveList()}" role="dialog" aria-modal="true">
   <div class="modal-box">
     <div class="modal-title" id="archViewTitle"></div>
     <div class="modal-text" id="archViewMeta"></div>
@@ -1199,7 +893,7 @@ body {
   </div>
 </div>
 
-<div class="modal-ov" id="modalReport" onclick="if(event.target===this)closeModal('modalReport')">
+<div class="modal-ov" id="modalReport" onclick="if(event.target===this)closeModal('modalReport')" role="dialog" aria-modal="true">
   <div class="modal-box">
     <div class="modal-title" id="reportTitle">📊 تقرير الدورة</div>
     <div class="modal-text" id="reportSubtitle"></div>
@@ -1214,12 +908,12 @@ body {
   </div>
 </div>
 
-<div class="modal-ov" id="modalArchiveConfirm" onclick="if(event.target===this)closeModal('modalArchiveConfirm')">
+<div class="modal-ov" id="modalArchiveConfirm" onclick="if(event.target===this)closeModal('modalArchiveConfirm')" role="dialog" aria-modal="true">
   <div class="modal-box">
     <div class="modal-title">📦 أرشفة الشهر الحالي</div>
     <div class="modal-text">ستُحفظ نسخة كاملة في الأرشيف ثم يبدأ شهر جديد نظيف.</div>
     <label class="modal-label">اسم هذه الدورة</label>
-    <input class="modal-inp" id="archLabelInp" placeholder="مثال: مارس 2026">
+    <input class="modal-inp" id="archLabelInp" placeholder="مثال: مارس 2026" maxlength="50">
     <div class="warn-box">⚠️ تأكد من صحة البيانات قبل المتابعة.</div>
     <div class="modal-btns">
       <button class="btn-cancel" onclick="closeModal('modalArchiveConfirm')">إلغاء</button>
@@ -1228,7 +922,7 @@ body {
   </div>
 </div>
 
-<div class="modal-ov" id="modalClear" onclick="if(event.target===this)closeModal('modalClear')">
+<div class="modal-ov" id="modalClear" onclick="if(event.target===this)closeModal('modalClear')" role="dialog" aria-modal="true">
   <div class="modal-box">
     <div class="modal-title">🗑️ مسح البيانات</div>
     <div class="modal-text">سيُمسح سجل الشهر الحالي فقط. الأرشيف لن يتأثر.</div>
@@ -1239,7 +933,7 @@ body {
   </div>
 </div>
 
-<div class="modal-ov" id="modalImportErr" onclick="if(event.target===this)closeModal('modalImportErr')">
+<div class="modal-ov" id="modalImportErr" onclick="if(event.target===this)closeModal('modalImportErr')" role="dialog" aria-modal="true">
   <div class="modal-box">
     <div class="modal-title">⚠️ خطأ في الاستيراد</div>
     <div class="modal-text" id="importErrText"></div>
@@ -1250,39 +944,20 @@ body {
 </div>
 
 <!-- ══ BOTTOM SHEET ═══════════════════════════════════════ -->
-<div class="sheet-ov" id="sheet" onclick="if(event.target===this)closeSheet()">
-  <div class="sheet-box">
+<div class="sheet-ov" id="sheet" onclick="if(event.target===this)closeSheet()" role="dialog" aria-modal="true">
+  <div class="sheet-box" id="sheetBox">
     <div class="sheet-drag"></div>
     <div class="sheet-title" id="sheetTitle"></div>
     <div class="sheet-hint"  id="sheetHint"></div>
-
-    <!-- Debt warning — shown by openSheet() when user has outstanding debt -->
-    <div id="sheetDebtWarn" class="sheet-debt-warn hidden">
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none"
-           stroke="currentColor" stroke-width="2.4"
-           stroke-linecap="round" stroke-linejoin="round">
-        <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/>
-        <line x1="12" x2="12" y1="9" y2="13"/>
-        <line x1="12" x2="12.01" y1="17" y2="17"/>
-      </svg>
-      <span id="sheetDebtWarnText">سيُسدَّد الدين أولاً قبل احتساب أي تقدم</span>
-    </div>
-
     <button class="sheet-def" id="sheetDefBtn" onclick="confirmDefault()"></button>
     <div class="sheet-div">أو أدخل مبلغاً مختلفاً</div>
     <div class="sheet-inp-row">
-      <input class="sheet-inp" id="sheetInp" type="text" inputmode="numeric" placeholder="0 ل.س">
+      <input class="sheet-inp" id="sheetInp" type="text" inputmode="numeric" placeholder="0 ل.س" maxlength="8">
       <button class="sheet-save" onclick="confirmCustom()">حفظ</button>
     </div>
     <button class="sheet-clear" id="sheetClearBtn" onclick="clearDay()">✗ مسح الدفع</button>
   </div>
 </div>
-
-<!-- ══ PAYMENT FEEDBACK TOAST ════════════════════════════ -->
-<!-- Position: fixed above nav. JS toggles .toast-show,   -->
-<!-- .toast-debt, .toast-progress and auto-dismisses.      -->
-<div id="payToast" aria-live="polite"></div>
-
 
 <!-- ══════════════════════════════════════════════════════════
      FIREBASE v10 MODULAR SDK
@@ -1297,7 +972,7 @@ import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChang
   from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
 
 // ══════════════════════════════════════════════════════════
-//  ① CONFIG — paste your Firebase credentials here
+//  ① CONFIG
 // ══════════════════════════════════════════════════════════
 const firebaseConfig = {
   apiKey:            "AIzaSyDGqsDZhZrY1gBSTTFxWxXqgs65LhPu9_w",
@@ -1316,9 +991,6 @@ const auth  = getAuth(fbApp);
 
 try { await enableIndexedDbPersistence(db); } catch(e) {}
 
-// ── Firestore document references ─────────────────────────
-// settings/config  → two-user lock + role map
-// savings/global_state → all savings data (unchanged path)
 const CONFIG_REF = doc(db, 'settings', 'config');
 const STATE_REF  = doc(db, 'savings',  'global_state');
 
@@ -1329,26 +1001,137 @@ const DFLT_AMT  = 10000;
 const CYCLE_LEN = 30;
 const MAX_INPUT = 100000;
 const COLORS    = ['#818cf8','#fbbf24','#34d399','#f472b6','#60a5fa','#a78bfa'];
-const LS_KEY    = 'sav_mirror_v5';  // v5 because structure changed
+const LS_KEY    = 'sav_mirror_v5';
 
-// ── localStorage helpers ───────────────────────────────────
 const lsSave = s => { try { localStorage.setItem(LS_KEY, JSON.stringify(s)); } catch(e){} };
 const lsLoad = () => { try { const r = localStorage.getItem(LS_KEY); return r ? JSON.parse(r) : null; } catch(e){ return null; } };
 
 // ══════════════════════════════════════════════════════════
+//  MOTIVATIONAL QUOTES
+// ══════════════════════════════════════════════════════════
+const QUOTES = [
+  'الادخار اليوم يبني الغد',
+  'كل ليرة تدخرها هي خطوة نحو حريتك',
+  'لا تنتظر الغنى، ابدأ بالادخار',
+  'الصبر على الادخار أيسر من الصبر على الحاجة',
+  'من ادخر اليوم أمن غداً',
+  'النظام في المال كالنظام في الحياة',
+  'لا تحتقر المعروف ولو قليلاً',
+  'الاقتصاد نصف الرزق',
+  'خير المال ما حفظك لا ما أهلكك',
+  'ادخر اليوم لترتاح غداً',
+  'القناعة كنز لا يفنى',
+  'لا يكبر المال بالتبذير بل بالتدبير',
+  'كل يوم فرصة جديدة للتوفير',
+  'استثمر في مستقبلك بالادخار',
+  'المال المدّخر مال محروس',
+];
+let quoteIdx = Math.floor(Math.random() * QUOTES.length);
+
+function nextQuote() {
+  quoteIdx = (quoteIdx + 1) % QUOTES.length;
+  const el = document.getElementById('quoteText');
+  if (el) el.textContent = QUOTES[quoteIdx];
+}
+
+// ══════════════════════════════════════════════════════════
+//  ACHIEVEMENTS
+// ══════════════════════════════════════════════════════════
+const ACHIEVEMENTS = [
+  { id:'first_pay',  icon:'🌟', name:'الخطوة الأولى',   desc:'أول دفعة مسجلة' },
+  { id:'streak_7',   icon:'🔥', name:'أسبوع متواصل',   desc:'7 أيام متتالية' },
+  { id:'streak_14',  icon:'⚡', name:'نصف الطريق',     desc:'14 يوم متتالي' },
+  { id:'streak_30',  icon:'👑', name:'الإمبراطور',     desc:'30 يوم متتالي!' },
+  { id:'half_goal',  icon:'🎯', name:'نصف الهدف',      desc:'وصلت 50% من هدفك' },
+  { id:'full_goal',  icon:'🏆', name:'الإنجاز العظيم',  desc:'حققت هدفك!' },
+  { id:'no_debt',    icon:'✨', name:'بلا ديون',       desc:'لا ديون متراكمة' },
+  { id:'extra_pay',  icon:'💎', name:'سخي',           desc:'دفعت أكثر من المطلوب' },
+];
+
+function checkAchievement(id, sub, si) {
+  const paid = subPaid(sub);
+  const { best } = calcStreak(si);
+  const { debt } = calcDebt(si);
+  switch(id) {
+    case 'first_pay':  return sub.log.some(v=>v>0);
+    case 'streak_7':   return best >= 7;
+    case 'streak_14':  return best >= 14;
+    case 'streak_30':  return best >= 30;
+    case 'half_goal':  return paid >= sub.target / 2;
+    case 'full_goal':  return paid >= sub.target;
+    case 'no_debt':    return debt === 0 && sub.log.some(v=>v>0);
+    case 'extra_pay':  return sub.log.some(v=>v>DFLT_AMT);
+  }
+  return false;
+}
+
+// ══════════════════════════════════════════════════════════
+//  TOAST SYSTEM
+// ══════════════════════════════════════════════════════════
+function toast(msg, type='info', duration=3000) {
+  const wrap = document.getElementById('toast-wrap');
+  const el = document.createElement('div');
+  el.className = `toast toast-${type}`;
+  el.textContent = msg;
+  wrap.appendChild(el);
+  setTimeout(() => { el.classList.add('out'); setTimeout(()=>el.remove(), 300); }, duration);
+}
+
+// ══════════════════════════════════════════════════════════
+//  CONFETTI
+// ══════════════════════════════════════════════════════════
+function fireConfetti() {
+  const colors = ['#818cf8','#fbbf24','#34d399','#f472b6','#60a5fa','#ef4444'];
+  for (let i = 0; i < 50; i++) {
+    const el = document.createElement('div');
+    el.className = 'confetti-piece';
+    el.style.left = Math.random() * 100 + 'vw';
+    el.style.top = '-10px';
+    el.style.background = colors[Math.floor(Math.random()*colors.length)];
+    el.style.animationDelay = Math.random() * .6 + 's';
+    el.style.animationDuration = (2 + Math.random()*1.5) + 's';
+    document.body.appendChild(el);
+    setTimeout(()=>el.remove(), 4000);
+  }
+}
+
+// ══════════════════════════════════════════════════════════
+//  NUMBER ANIMATION
+// ══════════════════════════════════════════════════════════
+function animateValue(el, end, duration=400) {
+  if (!el) return;
+  const start = parseInt(el.textContent.replace(/[^\d-]/g,'')) || 0;
+  if (start === end) return;
+  const range = end - start;
+  const startTime = performance.now();
+  function step(ts) {
+    const progress = Math.min((ts - startTime) / duration, 1);
+    const eased = 1 - Math.pow(1 - progress, 3);
+    el.textContent = fmt(Math.round(start + range * eased));
+    if (progress < 1) requestAnimationFrame(step);
+  }
+  requestAnimationFrame(step);
+}
+
+// ══════════════════════════════════════════════════════════
 //  APP STATE
 // ══════════════════════════════════════════════════════════
-let S              = null;   // savings data (Firestore mirror)
-let CONFIG         = null;   // settings/config doc data
-let currentUser    = null;   // Firebase User object
-let myRole         = null;   // 'admin' | 'member'
-let mySubIndex     = -1;     // which S.subs[i] belongs to me
-let unsubState     = null;   // savings onSnapshot unsubscribe
-let unsubConfig    = null;   // config onSnapshot unsubscribe
-let chartBuilt     = false;  // guard: build chart only once
+let S              = null;
+let CONFIG         = null;
+let currentUser    = null;
+let myRole         = null;
+let mySubIndex     = -1;
+let unsubState     = null;
+let unsubConfig    = null;
+let chartBuilt     = false;
 let _tableSubCount = -1;
-let _d = -1, _i = -1;       // active bottom-sheet cell
+let _d = -1, _i = -1;
 let currentScreen  = 'personal';
+let batchMode      = false;
+let batchSelection = new Set();
+let _pendingWrites = 0;
+let _saveTimer     = null;
+let _prevGoalMet   = {};
 
 // ══════════════════════════════════════════════════════════
 //  HELPERS
@@ -1395,7 +1178,7 @@ function normalizeState(raw) {
     ]
   };
   s.subs = s.subs.map(sub => ({
-    name:   typeof sub.name==='string' ? sub.name : 'مشترك',
+    name:   (typeof sub.name==='string' ? sub.name : 'مشترك').slice(0,30),
     target: Math.max(Math.abs(Number(sub.target)||300000), 1000),
     log:    Array.isArray(sub.log)
       ? sub.log.slice(0,CYCLE_LEN).map(v => Math.max(0,Math.min(MAX_INPUT,Math.abs(parseInt(v)||0))))
@@ -1408,24 +1191,18 @@ function normalizeState(raw) {
 const deepClone = o => JSON.parse(JSON.stringify(o));
 
 // ══════════════════════════════════════════════════════════
-//  ② STREAK CALCULATOR  (any amount > 0 counts)
+//  STREAK
 // ══════════════════════════════════════════════════════════
 function calcStreak(si) {
   if (!S || si < 0 || si >= S.subs.length) return { current:0, best:0 };
   const log = S.subs[si].log;
   const ti  = todayIndex();
-
-  // Current streak: walk backwards from today
-  // (count today if paid, then count backwards while paid)
   let current = 0;
-  // Figure out the last "relevant" day to start from
   const startFrom = (ti >= 0 && (log[ti]||0) > 0) ? ti : (ti > 0 ? ti-1 : -1);
   for (let d = startFrom; d >= 0; d--) {
     if ((log[d]||0) > 0) current++;
     else break;
   }
-
-  // Personal best: full scan
   let best = 0, tmp = 0;
   for (let d = 0; d < CYCLE_LEN; d++) {
     if ((log[d]||0) > 0) { tmp++; if (tmp > best) best = tmp; }
@@ -1435,463 +1212,59 @@ function calcStreak(si) {
 }
 
 // ══════════════════════════════════════════════════════════
-//  ③ DEBT CALCULATOR
-//  Debt = dailyGoal × (number of fully missed past days)
-//  "any payment > 0" cancels a day's debt entirely
+//  DEBT
 // ══════════════════════════════════════════════════════════
 function calcDebt(si) {
   if (!S || si < 0 || si >= S.subs.length) return { debt:0, missedDays:0 };
   const sub = S.subs[si];
   const ti  = todayIndex();
   if (ti <= 0) return { debt:0, missedDays:0 };
-
   const dailyGoal = Math.round(sub.target / CYCLE_LEN);
   let debt = 0, missedDays = 0;
-
-  // Only count days that have fully passed (d < ti, excluding today)
   for (let d = 0; d < ti; d++) {
-    if ((sub.log[d]||0) === 0) {
-      debt += dailyGoal;
-      missedDays++;
-    }
+    if ((sub.log[d]||0) === 0) { debt += dailyGoal; missedDays++; }
   }
   return { debt, missedDays };
 }
 
 // ══════════════════════════════════════════════════════════
-//  NET PROGRESS CALCULATOR
-//  netPaid  = max(0, totalPaid - debt)
-//  progress = netPaid / target  (capped at 100%)
-//  Payments used to clear debt DO NOT count toward progress.
+//  TWO-USER LOCK
 // ══════════════════════════════════════════════════════════
-function calcNetProgress(si) {
-  if (!S || si < 0 || si >= S.subs.length) return { pct: 0, netPaid: 0 };
-  const sub       = S.subs[si];
-  const { debt }  = calcDebt(si);
-  const totalPaid = subPaid(sub);
-  // Subtract debt first — only what's left is real progress
-  const netPaid = Math.max(0, totalPaid - debt);
-  const pct     = sub.target > 0 ? Math.min((netPaid / sub.target) * 100, 100) : 0;
-  return { pct, netPaid };
-}
-
-// Returns a color string based on progress percentage thresholds
-function progressColor(pct) {
-  if (pct >= 80) return '#4ade80';   // green  — on track
-  if (pct >= 50) return '#fbbf24';   // orange — halfway there
-  return '#f87171';                   // red    — needs attention
-}
-
-// ══════════════════════════════════════════════════════════
-//  BEHAVIORAL NUDGE ENGINE
-//
-//  Evaluates the user's current situation and returns ONE
-//  contextual message — the highest-priority one that applies.
-//
-//  Priority ladder (top = most urgent):
-//    1. Has debt              → wake-up call
-//    2. Net progress > 80%   → encouragement to finish
-//    3. Streak > 5 days      → reward consistency
-//    4. Missed ≥ 3 past days → discipline warning
-//    5. Nothing applies      → null (card stays hidden)
-//
-//  Why priority order matters:
-//  Showing "great streak!" to someone with heavy debt would
-//  be misleading. The most critical signal always wins.
-// ══════════════════════════════════════════════════════════
-function calcBehavioralNudge(si) {
-  if (!S || si < 0 || si >= S.subs.length) return null;
-
-  const sub                       = S.subs[si];
-  const { debt, missedDays }      = calcDebt(si);
-  const { pct: netPct }           = calcNetProgress(si);
-  const { current: streakCur }    = calcStreak(si);
-  const dailyGoal                 = Math.round(sub.target / CYCLE_LEN);
-
-  // ── Case 1: Debt exists — most urgent ─────────────────
-  // "You are behind by X days (X amount)"
-  if (debt > 0) {
-    return {
-      icon:      '⚠️',
-      headline:  `متأخر بـ ${missedDays} ${missedDays === 1 ? 'يوم' : 'أيام'}`,
-      detail:    `عليك ${fmt(debt)} ل.س دين متراكم. المبلغ المدفوع يذهب لسداد الدين أولاً قبل أن يُحتسب كتقدم نحو هدفك.`,
-      color:     '#f87171'   // red — this needs action
-    };
-  }
-
-  // ── Case 2: Close to target (net > 80%) ───────────────
-  // "You're close. Don't break now."
-  if (netPct >= 80 && netPct < 100) {
-    return {
-      icon:      '🎯',
-      headline:  'أنت قريب. لا تتوقف الآن.',
-      detail:    `وصلت إلى ${netPct.toFixed(1)}% من هدفك. الجزء الأخير هو الأصعب — وهو الأهم.`,
-      color:     '#4ade80'   // green — positive momentum
-    };
-  }
-
-  // ── Case 3: Strong streak (> 5 consecutive days) ──────
-  // Reward consistency before warning about missed days,
-  // because a streak means they're currently on track.
-  if (streakCur > 5) {
-    return {
-      icon:      '🔥',
-      headline:  `ثبات قوي — ${streakCur} أيام متتالية`,
-      detail:    'الاستمرارية هي نصف المعركة. حافظ على هذا الإيقاع وسيأتي الهدف من تلقاء نفسه.',
-      color:     '#fbbf24'   // amber — warm reward
-    };
-  }
-
-  // ── Case 4: Missing multiple past days (≥ 3) ──────────
-  // "You are losing discipline"
-  // Only fires if streak check passed (meaning streak ≤ 5)
-  if (missedDays >= 3) {
-    return {
-      icon:      '📉',
-      headline:  'تفقد الانضباط',
-      detail:    `فاتك ${missedDays} ${missedDays === 1 ? 'يوم' : 'أيام'} حتى الآن. كل يوم فائت يُصعّب اللحاق لاحقاً.`,
-      color:     '#f87171'   // red — warning
-    };
-  }
-
-  // ── No condition triggered ─────────────────────────────
-  return null;
-}
-
-// ══════════════════════════════════════════════════════════
-//  BEHAVIORAL MESSAGE ENGINE
-//
-//  Design rules:
-//  1. Debt message always shows first (most urgent — requires action).
-//  2. Discipline and streak messages are mutually exclusive:
-//     you can't be consistent AND losing discipline simultaneously.
-//     Debt takes higher priority than both.
-//  3. Proximity message ("close to target") is additive — it can
-//     stack with a streak message because both are motivating.
-//  4. Every message has a severity: danger > warn > success > info.
-//  5. Messages auto-update on every render cycle — no manual refresh.
-// ══════════════════════════════════════════════════════════
-function calcBehavioralMessages(si) {
-  if (!S || si < 0 || si >= S.subs.length) return [];
-
-  const sub                       = S.subs[si];
-  const { debt, missedDays }      = calcDebt(si);
-  const { current: streak }       = calcStreak(si);
-  const { pct: netPct }           = calcNetProgress(si);
-  const ti                        = todayIndex();
-  const dailyGoal                 = Math.round(sub.target / CYCLE_LEN);
-  const messages                  = [];
-
-  // ── 1. DEBT — most urgent, always shown if non-zero ──
-  // We convert the debt amount into "equivalent days" so the message
-  // is actionable: "you owe 3 days' worth of payments" is more
-  // concrete than "you owe 30,000".
-  if (debt > 0) {
-    const debtDays = dailyGoal > 0 ? Math.ceil(debt / dailyGoal) : missedDays;
-    messages.push({
-      severity: 'danger',
-      icon: '⚠️',
-      text: `متأخر بـ ${debtDays} ${debtDays === 1 ? 'يوم' : 'أيام'} (${fmt(debt)} ل.س)`,
-      sub:  `يجب تعويض هذا المبلغ حتى يُحتسب تقدمك الحقيقي.`
-    });
-  }
-
-  // ── 2. DISCIPLINE vs STREAK — mutually exclusive ──────
-  // We check discipline FIRST because it's more urgent than praise.
-  // Threshold: 3+ missed days in the past = losing discipline.
-  // If the user somehow has both streak > 5 AND missed days ≥ 3,
-  // the missed-days condition wins because recent behavior matters more.
-  if (missedDays >= 3) {
-    // Losing discipline — missed at least 3 past days
-    messages.push({
-      severity: 'warn',
-      icon: '📉',
-      text: 'أنت تفقد الانضباط',
-      sub: `${missedDays} يوم فائت دون دفع — كل يوم يُضاف للدين.`
-    });
-  } else if (streak > 5) {
-    // Consistent streak — only shown if discipline is intact
-    messages.push({
-      severity: 'success',
-      icon: '🔥',
-      text: `ثبات قوي — ${streak} أيام متتالية`,
-      sub: 'استمر، أنت تبني عادة حقيقية.'
-    });
-  } else if (streak >= 3) {
-    // Encourage a smaller but still notable streak
-    messages.push({
-      severity: 'info',
-      icon: '⚡',
-      text: `${streak} أيام متتالية — لا تكسر السلسلة`,
-      sub: 'لا تزال في بداية بناء العادة — كل يوم يُحسب.'
-    });
-  }
-
-  // ── 3. PROXIMITY — additive, stacks with any other message ──
-  // This fires when the user is close to the finish line (>80% net)
-  // but hasn't crossed it yet. The message changes tone at >95%
-  // to create a final push effect.
-  if (netPct >= 95 && netPct < 100) {
-    messages.push({
-      severity: 'success',
-      icon: '🏁',
-      text: 'على بُعد خطوة من الهدف!',
-      sub: `${(100 - netPct).toFixed(1)}% فقط — إياك أن تتوقف الآن.`
-    });
-  } else if (netPct >= 80 && netPct < 95) {
-    messages.push({
-      severity: 'info',
-      icon: '🎯',
-      text: 'أنت قريب — لا تتوقف الآن.',
-      sub: `وصلت إلى ${netPct.toFixed(0)}% من هدفك الشهري.`
-    });
-  }
-
-  // ── 4. COMPLETED — shown when goal is fully met ──────
-  if (netPct >= 100) {
-    messages.push({
-      severity: 'success',
-      icon: '🎉',
-      text: 'أتممت هدفك الشهري!',
-      sub: 'إنجاز حقيقي — كل ما تدفعه الآن هو مكسب إضافي.'
-    });
-  }
-
-  // ── 5. INACTIVE CYCLE — helpful context message ──────
-  // If today is outside the 30-day window entirely, show a
-  // gentle reminder instead of leaving the page empty.
-  if (ti < 0) {
-    messages.push({
-      severity: 'warn',
-      icon: '📅',
-      text: 'الدورة الحالية غير نشطة',
-      sub: 'راجع تاريخ البداية في إعدادات الإدارة.'
-    });
-  }
-
-  return messages;
-}
-
-// Converts a message object → an HTML string for one bmsg row
-function buildMsgHTML(msg) {
-  return `
-    <div class="bmsg bmsg-${msg.severity}">
-      <span class="bmsg-icon">${msg.icon}</span>
-      <div class="bmsg-body">
-        <div class="bmsg-text">${msg.text}</div>
-        ${msg.sub ? `<div class="bmsg-sub">${msg.sub}</div>` : ''}
-      </div>
-    </div>`;
-}
-
-function renderBehavioralMessages() {
-  const container = document.getElementById('behavioralMessages');
-  if (!container) return;
-  if (mySubIndex < 0) { container.innerHTML = ''; return; }
-
-  const msgs = calcBehavioralMessages(mySubIndex);
-
-  // Setting innerHTML triggers the CSS animation on each .bmsg element,
-  // giving a subtle slide-in effect every time data updates.
-  container.innerHTML = msgs.map(buildMsgHTML).join('');
-}
-
-// ══════════════════════════════════════════════════════════
-//  COMPARISON ENGINE
-//  Compares two users on net progress (after debt).
-//  Returns a structured object that renderComparison() uses.
-// ══════════════════════════════════════════════════════════
-function calcComparison() {
-  if (!S || S.subs.length < 2) return null;
-
-  // Build a scored array — each entry carries everything we need for display
-  const scored = S.subs.map((sub, i) => {
-    const { pct, netPaid }    = calcNetProgress(i);
-    const { debt, missedDays } = calcDebt(i);
-    const dailyGoal = Math.round(sub.target / CYCLE_LEN);
-    return { i, sub, pct, netPaid, debt, missedDays, dailyGoal };
-  });
-
-  // Sort descending by net percentage — leader is always scored[0]
-  scored.sort((a, b) => b.pct - a.pct);
-
-  const leader  = scored[0];
-  const trailer = scored[scored.length - 1];
-  const isTie   = Math.abs(leader.pct - trailer.pct) < 0.01;  // floating-point safe
-
-  // Amount difference in raw money
-  const diffAmt = leader.netPaid - trailer.netPaid;
-
-  // "Days equivalent" — how many daily payments' worth of gap exists
-  // Uses the *trailer's* dailyGoal as the reference unit (more intuitive
-  // because it answers "how many of MY days am I behind?")
-  const diffDays = trailer.dailyGoal > 0
-    ? Math.round(diffAmt / trailer.dailyGoal)
-    : 0;
-
-  // Percentage point gap
-  const diffPct = leader.pct - trailer.pct;
-
-  return { leader, trailer, isTie, diffAmt, diffDays, diffPct, scored };
-}
-
-// ══════════════════════════════════════════════════════════
-//  RENDER COMPARISON CARD
-// ══════════════════════════════════════════════════════════
-function renderComparison() {
-  const cmpCard = document.getElementById('cmpCard');
-  if (!cmpCard) return;
-
-  // Only makes sense with exactly 2 subscribers
-  if (!S || S.subs.length !== 2) { cmpCard.style.display = 'none'; return; }
-  cmpCard.style.display = '';
-
-  const cmp = calcComparison();
-  if (!cmp) return;
-
-  const { leader, trailer, isTie, diffAmt, diffDays, diffPct } = cmp;
-
-  // ── Two-column user section ────────────────────────────
-  const colsEl = document.getElementById('cmpCols');
-  if (colsEl) {
-    // We always show: leader (left in RTL layout) | VS | trailer (right)
-    const buildCol = (entry, isLeader) => {
-      const c          = clr(entry.i);
-      const barColor   = progressColor(entry.pct);
-      const borderClass = isLeader ? 'cmp-leader' : 'cmp-trailer';
-      const crown       = isLeader && !isTie ? '<span style="font-size:.85rem">👑</span> ' : '';
-      return `
-        <div class="cmp-user ${isTie ? '' : borderClass}">
-          <div class="cmp-user-name" style="color:${c}">${crown}${entry.sub.name}</div>
-          <div class="cmp-user-pct"  style="color:${barColor}">${entry.pct.toFixed(0)}%</div>
-          <div class="cmp-user-paid">${fmt(entry.netPaid)} ل.س صافٍ</div>
-          <div class="cmp-mini-bar-wrap">
-            <div class="cmp-mini-bar-fill"
-                 style="width:${entry.pct}%;background:${barColor}">
-            </div>
-          </div>
-        </div>`;
-    };
-
-    colsEl.innerHTML =
-      buildCol(leader, true) +
-      `<div class="cmp-vs">VS</div>` +
-      buildCol(trailer, false);
-  }
-
-  // ── Difference pills ───────────────────────────────────
-  const diffsEl = document.getElementById('cmpDiffs');
-  if (diffsEl) {
-    if (isTie) {
-      diffsEl.innerHTML = `<div class="cmp-tie">🤝 متساويان تماماً — لا يوجد فارق!</div>`;
-    } else {
-      // Determine the message from MY perspective (mySubIndex)
-      // "You are ahead" or "You are behind" is more personal than third-person
-      const myEntry  = cmp.scored.find(e => e.i === mySubIndex);
-      const isAhead  = myEntry && myEntry.i === leader.i;
-
-      // Perspective-aware prefix
-      const aheadText   = isAhead
-        ? `أنت متقدم بـ`
-        : `${leader.sub.name} متقدم بـ`;
-      const behindText  = isAhead
-        ? `أنت متقدم بـ`
-        : `أنت متأخر بـ`;
-
-      // Days pill — only show if gap ≥ 1 day
-      const daysPill = diffDays >= 1 ? `
-        <div class="cmp-diff-row">
-          <span class="cmp-diff-icon">📅</span>
-          <span class="cmp-diff-text">
-            ${isAhead ? `<b>أنت متقدم</b> بـ <b>${diffDays} يوم</b> عن ${trailer.sub.name}` : `<b>أنت متأخر</b> بـ <b>${diffDays} يوم</b> عن ${leader.sub.name}`}
-          </span>
-        </div>` : '';
-
-      diffsEl.innerHTML = `
-        <div class="cmp-diff-row">
-          <span class="cmp-diff-icon">💰</span>
-          <span class="cmp-diff-text">
-            الفارق المالي: <b>${fmt(diffAmt)} ل.س</b> لصالح <b>${leader.sub.name}</b>
-          </span>
-        </div>
-        <div class="cmp-diff-row">
-          <span class="cmp-diff-icon">📊</span>
-          <span class="cmp-diff-text">
-            الفارق بالنسبة: <b>${diffPct.toFixed(1)}%</b> لصالح <b>${leader.sub.name}</b>
-          </span>
-        </div>
-        ${daysPill}
-        <div class="cmp-diff-row">
-          <span class="cmp-diff-icon">${isAhead ? '🚀' : '⚡'}</span>
-          <span class="cmp-diff-text">
-            ${isAhead
-              ? `أنت <b>متقدم</b> — حافظ على الزخم!`
-              : `أنت <b>متأخر</b> — يمكنك اللحاق في <b>${diffDays || '< 1'} يوم</b>`}
-          </span>
-        </div>`;
-    }
-  }
-}
-
-// ══════════════════════════════════════════════════════════
-//  ④ TWO-USER LOCK + ROLE ASSIGNMENT
-// ══════════════════════════════════════════════════════════
-/**
- * Called once after sign-in. Listens to settings/config and:
- *  • No config exists → first user, create as admin (slot 0)
- *  • Config exists, user is known → restore session + start data listener
- *  • Config exists, slot open, not locked → second user joins (slot 1), locks app
- *  • Config locked and user not in allowedUids → show locked screen
- */
 function initUserAccess(user) {
   currentUser = user;
   setLoadingMsg('جاري التحقق من الصلاحيات...');
 
   unsubConfig = onSnapshot(CONFIG_REF, async snap => {
     try {
-      // ── First ever user → create config ─────────────────
       if (!snap.exists()) {
         await setDoc(CONFIG_REF, {
-          allowedUids: [user.uid],
-          adminUid:    user.uid,
-          locked:      false,
-          uidToIndex:  { [user.uid]: 0 }
+          allowedUids: [user.uid], adminUid: user.uid,
+          locked: false, uidToIndex: { [user.uid]: 0 }
         });
-        return; // onSnapshot fires again with created doc
+        return;
       }
-
       const cfg = snap.data();
       CONFIG    = cfg;
 
       if (cfg.allowedUids.includes(user.uid)) {
-        // ── Known user → restore session ────────────────────
         myRole     = cfg.adminUid === user.uid ? 'admin' : 'member';
         mySubIndex = cfg.uidToIndex?.[user.uid] ?? 0;
-
         updateRoleUI();
-
-        // Start data listener only once per session
         if (!unsubState) {
           if (!chartBuilt) { buildChart(); chartBuilt = true; }
           startListening();
         } else {
-          // Config changed (e.g. second user joined) → re-render
           renderAll();
           renderAdminSettings();
         }
-
       } else if (!cfg.locked && cfg.allowedUids.length < 2) {
-        // ── Second user → join and lock ─────────────────────
         await setDoc(CONFIG_REF, {
           ...cfg,
           allowedUids: [...cfg.allowedUids, user.uid],
-          locked:      true,
-          uidToIndex:  { ...cfg.uidToIndex, [user.uid]: 1 }
+          locked: true,
+          uidToIndex: { ...cfg.uidToIndex, [user.uid]: 1 }
         });
-        // onSnapshot fires again → hits "known user" branch
-
       } else {
-        // ── Locked / third person → block access ────────────
         showScreen('locked');
       }
     } catch(err) {
@@ -1902,10 +1275,9 @@ function initUserAccess(user) {
 }
 
 // ══════════════════════════════════════════════════════════
-//  ⑤ FIRESTORE DATA LISTENER
+//  FIRESTORE DATA LISTENER
 // ══════════════════════════════════════════════════════════
 function startListening() {
-  // Layer 1: localStorage — instant paint
   const cached = lsLoad();
   if (cached) {
     S = normalizeState(cached);
@@ -1915,7 +1287,6 @@ function startListening() {
     setSyncStatus('saving');
   }
 
-  // Layer 2: Firestore — source of truth
   unsubState = onSnapshot(STATE_REF, snap => {
     try {
       S = normalizeState(snap.exists() ? snap.data() : {});
@@ -1936,153 +1307,46 @@ function startListening() {
   });
 }
 
+// Debounced save — immediate localStorage + UI, delayed Firestore
 async function save() {
   if (!S) return;
   lsSave(S);
   setSyncStatus('saving');
-  try {
-    await setDoc(STATE_REF, deepClone(S));
-  } catch(err) {
-    console.error('setDoc error:', err);
-    setSyncStatus('offline');
-    showError('فشل الحفظ — محفوظ محلياً: ' + err.message);
-  }
+  _pendingWrites++;
+  if (_saveTimer) clearTimeout(_saveTimer);
+  _saveTimer = setTimeout(async () => {
+    try {
+      await setDoc(STATE_REF, deepClone(S));
+      _pendingWrites = 0;
+      setSyncStatus('synced');
+    } catch(err) {
+      console.error('setDoc error:', err);
+      setSyncStatus('offline');
+      showError('فشل الحفظ — محفوظ محلياً');
+    }
+  }, 500);
 }
 
 // ══════════════════════════════════════════════════════════
-//  RENDER ORCHESTRATOR
+//  RENDER
 // ══════════════════════════════════════════════════════════
 function renderAll() {
   if (!S) return;
-  render();                                   // shared screen
-  if (mySubIndex >= 0) renderPersonalPage();  // personal screen
-  // Admin settings is cheap — always refresh if on that screen
+  render();
+  if (mySubIndex >= 0) renderPersonalPage();
   if (currentScreen === 'settings') renderAdminSettings();
-  // Archive button
   const ab = document.getElementById('archBtnH');
   if (ab) ab.style.display = (S.archive?.length && myRole==='admin') ? '' : 'none';
 }
 
-// ── Shared screen ──────────────────────────────────────────
 function render() {
   if (!S) return;
-  renderSummary();      // ← top of shared screen: per-user summary cards
   renderGrand();
   renderSubCards();
-  renderComparison();
   renderTableIfNeeded();
   updateAllCells();
   highlightToday();
   renderChart();
-}
-
-// ══════════════════════════════════════════════════════════
-//  RENDER SUMMARY
-//  Builds the two user-summary cards at the top of the
-//  shared screen. For each subscriber it shows:
-//    • Total paid (raw amount)
-//    • Net progress % (after debt deduction) + color-coded bar
-//    • Remaining to target
-//    • Debt amount (red indicator — hidden when debt = 0)
-//
-//  Also controls the debt warning banner: shown with a
-//  descriptive message when at least one user has debt > 0.
-// ══════════════════════════════════════════════════════════
-function renderSummary() {
-  const row    = document.getElementById('summaryRow');
-  const banner = document.getElementById('summaryDebtBanner');
-  const banMsg = document.getElementById('summaryDebtMsg');
-  if (!row || !S) return;
-
-  row.innerHTML = '';
-
-  let anyDebt    = false;
-  let debtNames  = [];  // collect names of users with debt for the banner message
-
-  S.subs.forEach((sub, i) => {
-    const c                        = clr(i);
-    const paid                     = subPaid(sub);
-    const { pct: netPct, netPaid } = calcNetProgress(i);
-    const { debt, missedDays }     = calcDebt(i);
-    const remaining                = Math.max(0, sub.target - paid);
-    const barColor                 = progressColor(netPct);
-
-    if (debt > 0) {
-      anyDebt = true;
-      debtNames.push(sub.name);
-    }
-
-    // Build the card HTML. Debt row is hidden with .hidden when debt = 0.
-    const card = document.createElement('div');
-    card.className = 'sum-card';
-    card.style.borderTopColor = c;
-
-    card.innerHTML = `
-      <!-- User name (accent-colored) -->
-      <div class="sum-name" style="color:${c}">${sub.name}</div>
-
-      <!-- Total paid — raw number for full transparency -->
-      <div class="sum-paid" style="color:${c}">
-        ${fmt(paid)} <small>ل.س</small>
-      </div>
-      <div class="sum-of">من ${fmt(sub.target)} ل.س</div>
-
-      <!-- Net-progress bar: color shifts red→orange→green with % -->
-      <div class="sum-bar-wrap">
-        <div class="sum-bar-fill"
-             style="width:${netPct}%; background:${barColor}">
-        </div>
-      </div>
-
-      <!-- Two-stat grid: net progress % | remaining -->
-      <div class="sum-stats">
-        <div class="sum-stat">
-          <div class="sum-stat-val" style="color:${barColor}">
-            ${netPct.toFixed(0)}%
-          </div>
-          <div class="sum-stat-lbl">تقدم صافٍ</div>
-        </div>
-        <div class="sum-stat">
-          <div class="sum-stat-val" style="color:${remaining > 0 ? 'var(--warn)' : 'var(--green)'}">
-            ${remaining > 0 ? fmt(remaining) : '✓'}
-          </div>
-          <div class="sum-stat-lbl">${remaining > 0 ? 'متبقٍ ل.س' : 'مكتمل'}</div>
-        </div>
-      </div>
-
-      <!-- Debt indicator — only visible when debt > 0 -->
-      <div class="sum-debt ${debt > 0 ? '' : 'hidden'}">
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none"
-             stroke="currentColor" stroke-width="2.5"
-             stroke-linecap="round" stroke-linejoin="round">
-          <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/>
-          <line x1="12" x2="12" y1="9" y2="13"/>
-          <line x1="12" x2="12.01" y1="17" y2="17"/>
-        </svg>
-        دين: ${fmt(debt)} ل.س · ${missedDays} يوم فائت
-      </div>`;
-
-    row.appendChild(card);
-  });
-
-  // ── Debt warning banner ─────────────────────────────────
-  // Shown when at least one user has outstanding debt.
-  // The message names the specific user(s) so it's actionable.
-  if (banner) {
-    if (anyDebt) {
-      banner.classList.remove('hidden');
-      if (banMsg) {
-        const who = debtNames.length === S.subs.length
-          ? 'كلاكما'           // both users have debt
-          : debtNames.join(' و');
-        banMsg.textContent =
-          `${who} ${debtNames.length > 1 ? 'لديهما' : 'لديه'} ديون — `
-          + `يجب تسديدها أولاً قبل أن تُحتسب المدفوعات كتقدم نحو الهدف`;
-      }
-    } else {
-      banner.classList.add('hidden');
-    }
-  }
 }
 
 function renderGrand() {
@@ -2109,9 +1373,12 @@ function renderSubCards() {
     const miss  = CYCLE_LEN - pDays;
     const c     = clr(i);
     const isAdmin = myRole === 'admin';
-    // Net progress (after debt deduction) — this is what we display
-    const { pct: netPct, netPaid } = calcNetProgress(i);
-    const pBar  = progressColor(netPct);
+
+    // Check for goal completion → confetti
+    const prevMet = _prevGoalMet[i];
+    const nowMet  = paid >= sub.target;
+    if (nowMet && !prevMet) fireConfetti();
+    _prevGoalMet[i] = nowMet;
 
     const card = document.createElement('div');
     card.className = 'sub-card';
@@ -2123,50 +1390,23 @@ function renderSubCards() {
           <span id="snT${i}">${sub.name}</span>
           ${isAdmin?`<span style="opacity:.3;font-size:.58rem">✏️</span>`:''}
         </div>
-        <!-- Net-progress badge beside name -->
-        <span style="
-          font-size:.65rem; font-weight:900;
-          padding:2px 8px; border-radius:99px;
-          background:${rgba(pBar,.14)};
-          color:${pBar};
-          flex-shrink:0;
-        ">${netPct.toFixed(0)}%</span>
-        ${isAdmin&&S.subs.length>1?`<button class="sub-del" onclick="delUser(${i})" title="حذف">✕</button>`:''}
+        ${isAdmin&&S.subs.length>1?`<button class="sub-del" onclick="delUser(${i})" title="حذف" aria-label="حذف المشترك">✕</button>`:''}
       </div>
       <div class="sub-amount" style="color:${c}">${fmt(paid)}</div>
       <div class="sub-of">من ${fmt(sub.target)} ل.س</div>
       ${isAdmin
         ? `<input class="sub-target-inp" value="${fmt(sub.target)}" style="border-color:${rgba(c,.22)}"
-             onblur="saveTarget(${i},this.value)" onkeydown="if(event.key==='Enter')this.blur()">`
+             onblur="saveTarget(${i},this.value)" onkeydown="if(event.key==='Enter')this.blur()" maxlength="8">`
         : `<div style="font-size:.66rem;color:var(--dim);margin-bottom:7px">هدف: ${fmt(sub.target)} ل.س</div>`
       }
-      <!-- Progress bar uses net progress color, not the person's accent color -->
-      <div class="sub-bar">
-        <div class="sub-bar-fill" style="width:${netPct}%;background:${pBar}"></div>
-      </div>
-      <!-- "Completed X% of goal" label under the bar -->
-      <div style="font-size:.62rem;color:var(--sub);margin-bottom:6px">
-        أتمّ ${netPct.toFixed(0)}% من هدفه
-        ${netPct < 100 ? `· صافٍ: ${fmt(netPaid)} ل.س` : '· 🎉 أتمّ الهدف!'}
-      </div>
+      <div class="sub-bar"><div class="sub-bar-fill" style="width:${pct}%;background:${c}"></div></div>
       <div class="chips">
+        <span class="chip chip-n">${pct.toFixed(0)}%</span>
         <span class="chip chip-ok">✓ ${pDays}</span>
         ${miss>0?`<span class="chip chip-bad">✗ ${miss}</span>`:''}
       </div>`;
     wrap.appendChild(card);
   });
-
-  // ── Apply rank borders (green = top, red = bottom) ──────
-  // Do this after all cards are rendered so we can query by index
-  if (S.subs.length >= 2) {
-    const cmp = calcComparison();
-    if (cmp && !cmp.isTie) {
-      const firstCard = wrap.children[cmp.leader.i];
-      const lastCard  = wrap.children[cmp.trailer.i];
-      if (firstCard) firstCard.classList.add('rank-first');
-      if (lastCard)  lastCard.classList.add('rank-last');
-    }
-  }
 }
 
 function saveTarget(i, raw) {
@@ -2184,9 +1424,10 @@ function editName(i) {
   inp.className = 'sub-name-inp';
   inp.style.color = inp.style.borderBottomColor = c;
   inp.value = S.subs[i].name;
+  inp.maxLength = 30;
   wrap.innerHTML = ''; wrap.appendChild(inp);
   inp.focus(); inp.select();
-  const done = () => { S.subs[i].name = inp.value.trim() || S.subs[i].name; save(); render(); };
+  const done = () => { S.subs[i].name = inp.value.trim().slice(0,30) || S.subs[i].name; save(); render(); };
   inp.addEventListener('blur', done);
   inp.addEventListener('keydown', e => { if(e.key==='Enter') inp.blur(); });
 }
@@ -2207,6 +1448,10 @@ function renderPersonalPage() {
   // Header name
   const nameEl = document.getElementById('personalName');
   if (nameEl) { nameEl.textContent = sub.name; nameEl.style.color = c; }
+
+  // Quote
+  const qEl = document.getElementById('quoteText');
+  if (qEl) qEl.textContent = QUOTES[quoteIdx];
 
   // Today card
   const labelEl = document.getElementById('personalTodayLabel');
@@ -2230,13 +1475,13 @@ function renderPersonalPage() {
     if (payBtn)  { payBtn.textContent='الدورة غير نشطة'; payBtn.disabled=true; payBtn.className='pay-btn'; }
   }
 
-  // Streak
+  // Streak (animated)
   const scEl = document.getElementById('streakCur');
   const sbEl = document.getElementById('streakBest');
-  if (scEl) scEl.textContent = sc;
+  if (scEl) animateValue(scEl, sc);
   if (sbEl) sbEl.textContent = `أفضل: ${sb}`;
 
-  // Debt — colour scales with severity
+  // Debt
   const dAmtEl  = document.getElementById('debtAmt');
   const dDaysEl = document.getElementById('debtDays');
   if (dAmtEl) {
@@ -2244,140 +1489,163 @@ function renderPersonalPage() {
     dAmtEl.style.color = debt===0 ? 'var(--green)'
       : debt > sub.target*0.15 ? 'var(--red)' : 'var(--warn)';
   }
-  if (dDaysEl) dDaysEl.textContent = missedDays>0 ? `${missedDays} يوم فائت` : 'لا ديون 🎉';
+  if (dDaysEl) dDaysEl.textContent = missedDays>0 ? `${missedDays} يوم فائت` : 'لا ديون';
 
-  // Progress bar — net progress (after debt) is what actually counts
-  const { pct: netPct, netPaid } = calcNetProgress(mySubIndex);
-  const pBar = progressColor(netPct);
-
+  // Progress bar
   const ppEl = document.getElementById('persProgPaid');
   const pcEl = document.getElementById('persProgPct');
   const pbEl = document.getElementById('persProgBar');
   const ptEl = document.getElementById('persProgTarget');
-  const pmEl = document.getElementById('persProgMsg');
-
-  // Show total paid (raw) in the big number — transparency about what was paid
   if (ppEl) ppEl.innerHTML   = `${fmt(paid)} <small>ل.س</small>`;
-  // Percentage shown is NET (after debt) — this is the real progress
-  if (pcEl) {
-    pcEl.textContent  = netPct.toFixed(1) + '%';
-    pcEl.style.color  = pBar;
-  }
-  if (pbEl) {
-    pbEl.style.width      = netPct + '%';
-    pbEl.style.background = pBar;
-    pbEl.style.transition = 'width .55s ease, background .3s';
-  }
+  if (pcEl) pcEl.textContent = pct.toFixed(1)+'%';
+  if (pbEl) { pbEl.style.width=pct+'%'; pbEl.style.background=c; pbEl.setAttribute('aria-valuenow', Math.round(pct)); }
   if (ptEl) ptEl.textContent = fmt(sub.target);
 
-  // Completion sentence below the bar
-  if (pmEl) {
-    if (netPct >= 100) {
-      pmEl.textContent = '🎉 أتممت هدفك كاملاً!';
-      pmEl.style.color = '#4ade80';
-    } else {
-      pmEl.textContent = `أتممت ${netPct.toFixed(1)}% من هدفك الشهري`;
-      pmEl.style.color = pBar;
-    }
-  }
+  // Prediction
+  renderPrediction(sub, ti, paid);
+
+  // Achievements
+  renderAchievements(mySubIndex);
 
   // Log grid
   renderPersonalLogGrid(sub, c, ti);
+}
 
-  // Behavioral messages — computed last so they have all data available
-  renderBehavioralMessages();
+function renderPrediction(sub, ti, paid) {
+  const row = document.getElementById('predictionRow');
+  if (!row) return;
+  const paidDays = sub.log.filter(v=>v>0).length;
+  const dailyAvg = paidDays > 0 ? Math.round(paid / paidDays) : 0;
+  const remaining = Math.max(sub.target - paid, 0);
+  const daysNeeded = dailyAvg > 0 ? Math.ceil(remaining / dailyAvg) : '—';
+  const dailyGoal = Math.round(sub.target / CYCLE_LEN);
+  const pace = dailyAvg > dailyGoal * 1.1 ? 'fast' : dailyAvg >= dailyGoal * 0.9 ? 'ok' : 'slow';
+  const paceLabel = {fast:'أسرع من المطلوب', ok:'على المسار', slow:'أبطأ من المطلوب'}[pace];
 
-  // Behavioral nudge — evaluate situation and show one message
-  renderNudge(mySubIndex);
+  row.innerHTML = `
+    <div class="pred-chip">
+      <span>📊 المعدل اليومي</span>
+      <b>${dailyAvg>0?fmt(dailyAvg)+' ل.س':'—'}</b>
+    </div>
+    <div class="pred-chip pace-${pace}">
+      <span>🚀 الوتيرة</span>
+      <b>${paceLabel}</b>
+    </div>
+    <div class="pred-chip">
+      <span>📅 أيام متوقعة للإنجاز</span>
+      <b>${daysNeeded}</b>
+    </div>`;
+}
+
+function renderAchievements(si) {
+  const wrap = document.getElementById('achBadges');
+  if (!wrap || !S) return;
+  wrap.innerHTML = '';
+  ACHIEVEMENTS.forEach(ach => {
+    const earned = checkAchievement(ach.id, S.subs[si], si);
+    const badge = document.createElement('div');
+    badge.className = `ach-badge ${earned?'earned':'locked'}`;
+    badge.innerHTML = `${ach.icon}<div class="ach-tooltip">${ach.name}<br><span style="color:var(--sub);font-weight:400">${ach.desc}</span></div>`;
+    wrap.appendChild(badge);
+  });
 }
 
 function renderPersonalLogGrid(sub, c, ti) {
   const grid = document.getElementById('personalLogGrid');
   if (!grid) return;
   grid.innerHTML = '';
-
-  // Use the same accounting as the shared table so states always match
-  const acct = buildDayAccounting(mySubIndex);
   const frag = document.createDocumentFragment();
 
   for (let d = 0; d < CYCLE_LEN; d++) {
-    const day = acct[d] || { state: 'future', v: 0 };
+    const v       = sub.log[d]||0;
+    const isToday = d === ti;
+    const isPast  = ti >= 0 && d < ti;
+    const missed  = isPast && v === 0;
+
     const tile = document.createElement('div');
-    tile.className = 'plt';
+    tile.className = 'plt'
+      + (v>0     ? ' plt-paid'   : '')
+      + (missed  ? ' plt-missed' : '')
+      + (isToday ? ' plt-today'  : '')
+      + (batchSelection.has(d) ? ' batch-selected' : '');
 
-    let amtText, amtColor, badgeHtml = '';
-    switch (day.state) {
-      case 'progress':
-        tile.classList.add('plt-paid');
-        amtColor = c;
-        amtText  = day.v >= 10000 ? Math.round(day.v/1000)+'k' : fmt(day.v);
-        break;
-      case 'debt':
-        tile.classList.add('plt-paid');
-        amtColor  = '#fbbf24';
-        amtText   = day.v >= 10000 ? Math.round(day.v/1000)+'k' : fmt(day.v);
-        badgeHtml = '<span style="display:block;font-size:.47rem;font-weight:900;color:#fbbf24;opacity:.8;line-height:1;margin-top:1px">دين</span>';
-        break;
-      case 'mixed':
-        tile.classList.add('plt-paid');
-        amtColor  = '#a5b4fc';
-        amtText   = day.v >= 10000 ? Math.round(day.v/1000)+'k' : fmt(day.v);
-        badgeHtml = '<span style="display:block;font-size:.47rem;font-weight:900;color:#a5b4fc;opacity:.8;line-height:1;margin-top:1px">جزئي</span>';
-        break;
-      case 'missed':
-        tile.classList.add('plt-missed');
-        amtColor = 'var(--red)'; amtText = '✗';
-        break;
-      case 'today':
-        tile.classList.add('plt-today');
-        amtColor = 'var(--today-acc)';
-        amtText  = (sub.log[d]||0)>0
-          ? ((sub.log[d]>=10000 ? Math.round(sub.log[d]/1000)+'k' : fmt(sub.log[d])))
-          : '○';
-        break;
-      default:
-        amtColor = 'var(--dim)'; amtText = '—';
+    const amtText = v>0
+      ? (v>=10000 ? `${Math.round(v/1000)}k` : fmt(v))
+      : (missed ? '✗' : (isToday ? '○' : '—'));
+    const amtColor = v>0 ? c : (missed?'var(--red)':(isToday?'var(--today-acc)':'var(--dim)'));
+
+    tile.innerHTML = `
+      <div class="plt-day">${d+1}</div>
+      <div class="plt-amt" style="color:${amtColor}">${amtText}</div>`;
+
+    if (batchMode) {
+      tile.addEventListener('click', () => toggleBatchDay(d));
+    } else {
+      tile.addEventListener('click', () => openSheet(d, mySubIndex));
     }
-
-    tile.innerHTML =
-      '<div class="plt-day">' + (d+1) + '</div>' +
-      '<div class="plt-amt" style="color:' + amtColor + '">' + amtText + '</div>' +
-      badgeHtml;
-
-    tile.addEventListener('click', () => openSheet(d, mySubIndex));
-    tile.addEventListener('mouseenter', () => showCellTip(tile, mySubIndex, d));
-    tile.addEventListener('mouseleave', hideCellTip);
     frag.appendChild(tile);
   }
   grid.appendChild(frag);
 }
 
-// ── Nudge renderer ─────────────────────────────────────────
-// Reads the result of calcBehavioralNudge and updates the card.
-// If no nudge applies, the card hides itself cleanly.
-function renderNudge(si) {
-  const card     = document.getElementById('nudgeCard');
-  const iconEl   = document.getElementById('nudgeIcon');
-  const headEl   = document.getElementById('nudgeHeadline');
-  const detailEl = document.getElementById('nudgeDetail');
-  if (!card) return;
+// ══════════════════════════════════════════════════════════
+//  BATCH MODE
+// ══════════════════════════════════════════════════════════
+function toggleBatchMode() {
+  batchMode = !batchMode;
+  batchSelection.clear();
+  document.getElementById('batchBar').classList.toggle('open', batchMode);
+  document.getElementById('batchToggleBtn').textContent = batchMode ? 'إلغاء التعبئة' : 'تعبئة سريعة';
+  if (mySubIndex >= 0) renderPersonalPage();
+}
 
-  const nudge = calcBehavioralNudge(si);
+function toggleBatchDay(d) {
+  if (batchSelection.has(d)) batchSelection.delete(d);
+  else batchSelection.add(d);
+  document.getElementById('batchCount').textContent = batchSelection.size + ' محدد';
+  if (mySubIndex >= 0) renderPersonalPage();
+}
 
-  if (!nudge) {
-    // Nothing to say right now — keep the card invisible
-    card.classList.remove('visible');
-    return;
+function batchPaySelected() {
+  if (mySubIndex < 0 || !batchSelection.size) return;
+  let count = 0;
+  batchSelection.forEach(d => {
+    if (d >= 0 && d < CYCLE_LEN) {
+      S.subs[mySubIndex].log[d] = DFLT_AMT;
+      count++;
+    }
+  });
+  batchSelection.clear();
+  save();
+  toast(`تم تسجيل ${count} يوم`, 'ok');
+  toggleBatchMode();
+  renderPersonalPage();
+  render();
+}
+
+// ══════════════════════════════════════════════════════════
+//  SHARE PROGRESS
+// ══════════════════════════════════════════════════════════
+function shareProgress() {
+  if (!S || mySubIndex < 0) return;
+  const sub = S.subs[mySubIndex];
+  const paid = subPaid(sub);
+  const pct = Math.min(paid/sub.target*100,100).toFixed(0);
+  const { current } = calcStreak(mySubIndex);
+  const { debt } = calcDebt(mySubIndex);
+  const ti = todayIndex();
+  const todayStatus = ti >= 0 ? ((sub.log[ti]||0)>0 ? '✓ مدفوع':'✗ لم يُدفع') : 'خارج الدورة';
+  const text = `💰 نظام الادخار - ${sub.name}\nالتقدم: ${fmt(paid)} / ${fmt(sub.target)} ل.س (${pct}%)\n🔥 ${current} يوم متتالي | الديون: ${fmt(debt)} ل.س\nاليوم ${ti+1>=0?ti+1:'—'}: ${todayStatus}`;
+
+  if (navigator.share) {
+    navigator.share({ title:'نظام الادخار', text }).catch(()=>{});
+  } else {
+    navigator.clipboard.writeText(text).then(()=>{
+      toast('تم النسخ!', 'ok');
+    }).catch(()=>{
+      toast('فشل النسخ', 'err');
+    });
   }
-
-  // Inject content and apply the mood color to the left accent border
-  card.style.borderRightColor = nudge.color;
-  if (iconEl)   iconEl.textContent   = nudge.icon;
-  if (headEl)   { headEl.textContent = nudge.headline; headEl.style.color = nudge.color; }
-  if (detailEl) detailEl.textContent = nudge.detail;
-
-  // Make the card visible (CSS .visible sets display:block)
-  card.classList.add('visible');
 }
 
 // ── Admin Settings Screen ──────────────────────────────────
@@ -2397,7 +1665,6 @@ function renderAdminSettings() {
       ? `${currentUser.displayName} · ${currentUser.email}`
       : currentUser.email;
 
-  // Mirror avatar to settings screen
   const adminAv = document.getElementById('adminAvatar');
   if (adminAv && currentUser?.photoURL) {
     adminAv.style.backgroundImage = `url(${currentUser.photoURL})`;
@@ -2413,6 +1680,10 @@ function renderAdminSettings() {
       <div>🔒 الحالة: <b style="color:${CONFIG.locked?'var(--green)':'var(--warn)'}">${status}</b></div>
       <div>📦 الأرشيف: <b style="color:var(--text)">${S.archive?.length||0} دورة</b></div>`;
   }
+
+  // Theme switch state
+  const ts = document.getElementById('themeSwitch');
+  if (ts) ts.classList.toggle('active', document.documentElement.getAttribute('data-theme') === 'light');
 }
 
 function saveSettingsDate() {
@@ -2426,30 +1697,24 @@ function saveSettingsDate() {
 window.saveSettingsDate = saveSettingsDate;
 
 // ══════════════════════════════════════════════════════════
-//  RESET USER CONFIG (Fix locked state when only 1 user)
+//  THEME
 // ══════════════════════════════════════════════════════════
-async function resetUserConfig() {
-  if (myRole !== 'admin') {
-    alert('فقط المدير يمكنه إعادة الضبط');
-    return;
-  }
-  if (!confirm('هل أنت متأكد؟\nسيتم إعادة ضبط إعدادات المستخدمين للسماح لشخص جديد بالدخول.\nبياناتك الشخصية لن تتأثر.')) return;
-  
-  try {
-    const newConfig = {
-      allowedUids: [currentUser.uid],
-      adminUid:    currentUser.uid,
-      locked:      false,
-      uidToIndex:  { [currentUser.uid]: 0 }
-    };
-    await setDoc(CONFIG_REF, newConfig);
-    alert('✅ تم إعادة الضبط بنجاح!\nاطلب من صديقك تسجيل الدخول الآن.');
-  } catch(err) {
-    console.error('Reset error:', err);
-    alert('❌ فشل إعادة الضبط: ' + err.message);
-  }
+function toggleTheme() {
+  const html = document.documentElement;
+  const current = html.getAttribute('data-theme');
+  const next = current === 'light' ? 'dark' : 'light';
+  if (next === 'dark') html.removeAttribute('data-theme');
+  else html.setAttribute('data-theme', 'light');
+  try { localStorage.setItem('sav_theme', next); } catch(e){}
+  renderAdminSettings();
 }
-window.resetUserConfig = resetUserConfig;
+
+// Apply saved theme on load
+try {
+  if (localStorage.getItem('sav_theme') === 'light') {
+    document.documentElement.setAttribute('data-theme', 'light');
+  }
+} catch(e){}
 
 // ══════════════════════════════════════════════════════════
 //  TABLE
@@ -2503,268 +1768,33 @@ function buildTable() {
   tb.appendChild(frag);
 }
 
-// ══════════════════════════════════════════════════════════
-//  PER-DAY ACCOUNTING  (the key algorithmic piece)
-//
-//  Walks chronologically through a subscriber's log and
-//  classifies every day into one of five states:
-//
-//   'progress' — payment made, all of it is genuine progress
-//   'debt'     — payment made, all of it went toward erasing debt
-//   'mixed'    — payment made, split between debt clearance + progress
-//   'missed'   — no payment on a past day → adds dailyGoal to debt
-//   'today'    — current day, not yet paid
-//   'future'   — day hasn't arrived yet
-//
-//  The running-ledger approach is the only way to do this
-//  accurately per-day. A simple totalPaid - totalDebt would
-//  only tell you the net position, not which specific payments
-//  went where.
-//
-//  Returns: Array[CYCLE_LEN] of
-//    { state, v, debtCleared, progressAmt, runningDebtAfter }
-// ══════════════════════════════════════════════════════════
-function buildDayAccounting(si) {
-  if (!S || si < 0 || si >= S.subs.length) return [];
-
-  const sub       = S.subs[si];
-  const ti        = todayIndex();
-  const dailyGoal = Math.round(sub.target / CYCLE_LEN);
-  const result    = [];
-
-  let runningDebt = 0;   // debt accumulated so far as we walk forward
-
-  for (let d = 0; d < CYCLE_LEN; d++) {
-    const v      = sub.log[d] || 0;
-    const isPast = ti >= 0 && d < ti;
-    const isToday = d === ti;
-
-    if (isToday) {
-      result.push({ state: 'today', v, debtCleared: 0, progressAmt: 0, runningDebtAfter: runningDebt });
-      continue;
-    }
-
-    if (!isPast) {
-      result.push({ state: 'future', v: 0, debtCleared: 0, progressAmt: 0, runningDebtAfter: runningDebt });
-      continue;
-    }
-
-    // Past day logic — chronological ledger
-    if (v === 0) {
-      // Missed: the debt grows by one day's goal
-      runningDebt += dailyGoal;
-      result.push({ state: 'missed', v: 0, debtCleared: 0, progressAmt: 0, runningDebtAfter: runningDebt });
-    } else {
-      // Paid: first clear any outstanding debt, then count remainder as progress
-      const debtCleared   = Math.min(v, runningDebt);
-      const progressAmt   = Math.max(0, v - debtCleared);
-      runningDebt         = Math.max(0, runningDebt - v);
-
-      let state;
-      if (debtCleared > 0 && progressAmt > 0) state = 'mixed';
-      else if (debtCleared > 0)               state = 'debt';
-      else                                    state = 'progress';
-
-      result.push({ state, v, debtCleared, progressAmt, runningDebtAfter: runningDebt });
-    }
-  }
-
-  return result;
-}
-
-// Accounting cache — rebuilt once per render cycle, shared across all
-// updateCell() calls so we don't recompute for every single cell.
-// Key: subscriber index → Array from buildDayAccounting()
-let _accountingCache = {};
-
-function getAccounting(si) {
-  if (!_accountingCache[si]) _accountingCache[si] = buildDayAccounting(si);
-  return _accountingCache[si];
-}
-
-function clearAccountingCache() {
-  _accountingCache = {};
-}
-
-// ══════════════════════════════════════════════════════════
-//  TOOLTIP ENGINE
-//  Single shared tooltip repositioned on hover / tap.
-// ══════════════════════════════════════════════════════════
-let _tipTimeout = null;
-
-function showCellTip(anchorEl, si, d) {
-  const tip      = document.getElementById('cellTip');
-  const amtEl    = document.getElementById('tipAmount');
-  const typeEl   = document.getElementById('tipType');
-  const detailEl = document.getElementById('tipDetail');
-  if (!tip || !S) return;
-
-  const sub       = S.subs[si];
-  const dailyGoal = Math.round(sub.target / CYCLE_LEN);
-  const acct      = getAccounting(si);
-  const day       = acct[d];
-  if (!day) return;
-
-  // ── Build content based on day state ─────────────────────
-  let amtText, typeClass, typeText, detailText;
-
-  if (day.state === 'progress') {
-    amtText    = `${fmt(day.v)} ل.س`;
-    typeClass  = 'tp-progress';
-    typeText   = '✓ تقدم فعلي';
-    detailText = `يوم ${d+1} · ${dayLabel(d)} — كل المبلغ يُحتسب نحو هدفك`;
-
-  } else if (day.state === 'debt') {
-    amtText    = `${fmt(day.v)} ل.س`;
-    typeClass  = 'tp-debt';
-    typeText   = '↑ تسديد دين';
-    detailText = `يوم ${d+1} · ${dayLabel(d)} — سدّد ${fmt(day.debtCleared)} ل.س من الدين المتراكم`;
-
-  } else if (day.state === 'mixed') {
-    amtText    = `${fmt(day.v)} ل.س`;
-    typeClass  = 'tp-mixed';
-    typeText   = '⟳ جزئي';
-    detailText = `${fmt(day.debtCleared)} ل.س تسديد دين · ${fmt(day.progressAmt)} ل.س تقدم فعلي`;
-
-  } else if (day.state === 'missed') {
-    amtText    = 'لم يُدفع';
-    typeClass  = 'tp-missed';
-    typeText   = '✗ يوم فائت';
-    detailText = `يوم ${d+1} · ${dayLabel(d)} — أضاف ${fmt(dailyGoal)} ل.س للدين`;
-
-  } else if (day.state === 'today') {
-    const todayAmt = sub.log[d] || 0;
-    amtText    = todayAmt > 0 ? `${fmt(todayAmt)} ل.س` : 'لم تدفع بعد';
-    typeClass  = 'tp-today';
-    typeText   = 'اليوم';
-    detailText = todayAmt > 0
-      ? `دفعت اليوم — يمكنك تعديل المبلغ`
-      : `الهدف اليومي: ${fmt(dailyGoal)} ل.س`;
-
-  } else {  // future
-    amtText    = '—';
-    typeClass  = 'tp-future';
-    typeText   = 'لم يأتِ بعد';
-    detailText = `يوم ${d+1} · ${dayLabel(d)}`;
-  }
-
-  // ── Inject content ────────────────────────────────────────
-  if (amtEl)    amtEl.textContent    = amtText;
-  if (typeEl)   { typeEl.textContent = typeText; typeEl.className = `tip-type ${typeClass}`; }
-  if (detailEl) detailEl.textContent = detailText;
-
-  // ── Position above (or below) the anchor element ─────────
-  const rect   = anchorEl.getBoundingClientRect();
-  const tipH   = tip.offsetHeight || 90;   // estimate before first paint
-  const tipW   = tip.offsetWidth  || 170;
-  const margin = 8;
-
-  // Prefer above; fall back to below if not enough room
-  let top = rect.top - tipH - margin;
-  if (top < 8) top = rect.bottom + margin;
-
-  // Clamp horizontally to viewport (RTL: anchor from right)
-  let left = rect.right - tipW;
-  if (left < 8) left = 8;
-  if (left + tipW > window.innerWidth - 8) left = window.innerWidth - tipW - 8;
-
-  tip.style.top  = `${top}px`;
-  tip.style.left = `${left}px`;
-  tip.classList.add('tip-visible');
-}
-
-function hideCellTip() {
-  const tip = document.getElementById('cellTip');
-  if (tip) tip.classList.remove('tip-visible');
-}
-
-
-
 function updateCell(d, i) {
   const cell = document.getElementById(`c-${d}-${i}`);
   const sub  = S.subs[i];
-  if (!cell || !sub) return;
+  if (!cell||!sub) return;
+  const v      = sub.log[d]||0;
+  const c      = clr(i);
+  const ti     = todayIndex();
+  const isPast = ti>=0 && d<ti;
 
-  const acct = getAccounting(i);
-  const day  = acct[d] || { state: 'future', v: 0 };
-
-  // Clear all previous inline styles and state classes in one pass
-  cell.className = 'day-cell';
-  cell.style.cssText = '';
-
-  switch (day.state) {
-
-    case 'progress':
-      cell.classList.add('dc-progress');
-      cell.innerHTML = `<span style="display:block;font-size:.74rem;font-weight:900;line-height:1.1">
-        ${day.v >= 10000 ? Math.round(day.v/1000)+'k' : fmt(day.v)}
-      </span>`;
-      break;
-
-    case 'debt':
-      cell.classList.add('dc-debt');
-      cell.innerHTML = `<span style="display:block;font-size:.74rem;font-weight:900;line-height:1.1">
-          ${day.v >= 10000 ? Math.round(day.v/1000)+'k' : fmt(day.v)}
-        </span>
-        <span class="dc-badge">دين</span>`;
-      break;
-
-    case 'mixed':
-      cell.classList.add('dc-mixed');
-      cell.innerHTML = `<span style="display:block;font-size:.74rem;font-weight:900;line-height:1.1">
-          ${day.v >= 10000 ? Math.round(day.v/1000)+'k' : fmt(day.v)}
-        </span>
-        <span class="dc-badge">جزئي</span>`;
-      break;
-
-    case 'missed':
-      cell.classList.add('dc-missed');
-      cell.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none"
-        stroke="currentColor" stroke-width="2.5"
-        stroke-linecap="round" stroke-linejoin="round">
-        <line x1="18" y1="6" x2="6" y2="18"/>
-        <line x1="6" y1="6" x2="18" y2="18"/>
-      </svg>`;
-      break;
-
-    case 'today': {
-      const todayPaid = sub.log[d] || 0;
-      if (todayPaid > 0) {
-        cell.classList.add('dc-progress');
-        cell.style.outline = '2px solid rgba(239,68,68,.5)';
-        cell.style.outlineOffset = '2px';
-        cell.innerHTML = `<span style="display:block;font-size:.74rem;font-weight:900;line-height:1.1">
-          ${todayPaid >= 10000 ? Math.round(todayPaid/1000)+'k' : fmt(todayPaid)}
-        </span>`;
-      } else {
-        cell.classList.add('dc-today');
-        cell.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none"
-          stroke="currentColor" stroke-width="2.5"
-          stroke-linecap="round" stroke-linejoin="round">
-          <circle cx="12" cy="12" r="9"/>
-          <line x1="12" y1="8" x2="12" y2="12"/>
-          <line x1="12" y1="16" x2="12.01" y2="16"/>
-        </svg>`;
-      }
-      break;
-    }
-
-    default:  // future
-      cell.classList.add('dc-future');
-      cell.textContent = '—';
-      break;
+  if (v>0) {
+    cell.className = 'day-cell paid';
+    cell.style.background = rgba(c,0.15);
+    cell.style.color = v>=DFLT_AMT ? c : 'var(--warn)';
+    cell.textContent = fmt(v);
+  } else if (isPast) {
+    cell.className = 'day-cell unpaid missed-past';
+    cell.style.background = cell.style.color = '';
+    cell.textContent = '✗';
+  } else {
+    cell.className = 'day-cell unpaid';
+    cell.style.background = 'transparent'; cell.style.color = 'var(--dim)';
+    cell.textContent = '—';
   }
-
-  // Members can't interact with the other person's cells
-  if (myRole !== 'admin' && i !== mySubIndex)
-    cell.classList.add('readonly');
+  if (myRole !== 'admin' && i !== mySubIndex) cell.classList.add('readonly');
 }
 
-
 function updateAllCells() {
-  // Invalidate the per-render accounting cache first so every
-  // cell this cycle reads fresh data from the current state S.
-  clearAccountingCache();
   for (let d=0; d<CYCLE_LEN; d++) S.subs.forEach((_,i)=>updateCell(d,i));
 }
 
@@ -2774,15 +1804,9 @@ function highlightToday() {
   if (ti>=0) { const row=document.getElementById(`row-${ti}`); if(row) row.classList.add('today-row'); }
 }
 
-// ── Cell events (permission-aware + tooltip) ────────────────
 function attachCellEvents(cell, d, i) {
   let dblFlag = false;
   const canEdit = () => myRole==='admin' || i===mySubIndex;
-
-  // ── Tooltip: desktop hover ──────────────────────────────
-
-
-  // ── Double-click: apply default amount ─────────────────
   cell.addEventListener('dblclick', e => {
     e.preventDefault();
     if (!canEdit()) return;
@@ -2791,195 +1815,63 @@ function attachCellEvents(cell, d, i) {
     applyDefault(d, i);
     setTimeout(()=>{ dblFlag=false; }, 400);
   });
-
-  // ── Single click: open bottom sheet ────────────────────
   cell.addEventListener('click', () => {
     if (dblFlag || !canEdit()) return;
     openSheet(d, i);
   });
-
   cell.addEventListener('contextmenu', e => e.preventDefault());
 }
 
 function applyDefault(d, i) {
-  // Snapshot debt BEFORE writing — this is what determines the toast message.
-  // Once we write the log entry and call save(), calcDebt() will return
-  // the updated (possibly lower) debt, so we must capture it now.
-  const debtBefore = calcDebt(i).debt;
-
-  S.subs[i].log[d] = DFLT_AMT;
-  save();
-  updateCell(d, i);
-  renderGrand();
-  renderSubCards();
-  renderSummary();
-  renderChart();
-  if (i === mySubIndex) renderPersonalPage();
-
-  // Show feedback toast based on whether the payment addressed debt or progress
-  showPaymentToast(debtBefore, DFLT_AMT, i);
+  S.subs[i].log[d] = DFLT_AMT; save();
+  updateCell(d,i); renderGrand(); renderSubCards(); renderChart();
+  if (i===mySubIndex) renderPersonalPage();
 }
 
 // ══════════════════════════════════════════════════════════
-//  PAYMENT FEEDBACK TOAST
-//
-//  Called after every payment. Compares the debt that existed
-//  BEFORE the payment (debtBefore) to decide what to show:
-//
-//    debtBefore > 0  →  "Debt reduced"  (amber)
-//    debtBefore = 0  →  "Progress increased"  (green)
-//
-//  Why snapshot before, not after?
-//  Because calcDebt() counts past missed days. Writing to a
-//  past missed day reduces debt immediately. Writing to today
-//  doesn't change the debt count — but the payment still
-//  contributes to netPaid which offsets debt in progress calc.
-//  Either way, if debt existed before the payment, the user
-//  needs to know their payment went toward it.
-//
-//  The toast auto-dismisses after 2.4 seconds. A pending timer
-//  is cleared if a second payment arrives before dismissal,
-//  so rapid payments don't stack overlapping toasts.
-// ══════════════════════════════════════════════════════════
-let _toastTimer = null;
-
-function showPaymentToast(debtBefore, amountPaid, subIndex) {
-  const toast = document.getElementById('payToast');
-  if (!toast) return;
-
-  // Determine the current debt after payment so we can craft a specific message
-  const debtAfter    = calcDebt(subIndex).debt;
-  const debtReduced  = debtBefore > 0;
-  const debtCleared  = debtBefore > 0 && debtAfter === 0;
-
-  // Build icon + message based on outcome
-  // Using inline SVG here keeps the toast self-contained (no DOM queries needed)
-  const checkIcon = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none"
-    stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-    <polyline points="20 6 9 17 4 12"/>
-  </svg>`;
-
-  const alertIcon = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none"
-    stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-    <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/>
-    <line x1="12" x2="12" y1="9" y2="13"/>
-    <line x1="12" x2="12.01" y1="17" y2="17"/>
-  </svg>`;
-
-  let type, message;
-
-  if (debtCleared) {
-    // The payment fully cleared the debt — strong positive signal
-    type    = 'progress';
-    message = `${checkIcon} الدين صُفِّر — تقدم مُحتسَب الآن`;
-  } else if (debtReduced) {
-    // Debt still exists but this payment helped reduce it
-    const reduced = debtBefore - debtAfter;
-    type    = 'debt';
-    message = reduced > 0
-      ? `${alertIcon} الدين انخفض: −${fmt(reduced)} ل.س`
-      : `${alertIcon} سيساعد على تسديد الدين`;
-  } else {
-    // No debt existed — payment goes straight to real progress
-    type    = 'progress';
-    message = `${checkIcon} تقدم +${fmt(amountPaid)} ل.س`;
-  }
-
-  // Clear any in-flight dismiss timer to avoid flicker on rapid payments
-  if (_toastTimer) { clearTimeout(_toastTimer); _toastTimer = null; }
-
-  // Reset classes, set content, then trigger show
-  toast.className       = `toast-${type}`;   // sets color variant
-  toast.innerHTML       = message;
-  // Force a reflow so the CSS transition fires even if the toast was already showing
-  void toast.offsetWidth;
-  toast.classList.add('toast-show');
-
-  // Auto-dismiss after 2.4 s
-  _toastTimer = setTimeout(() => {
-    toast.classList.remove('toast-show');
-    _toastTimer = null;
-  }, 2400);
-}
-
-// ══════════════════════════════════════════════════════════
-//  BOTTOM SHEET
+//  BOTTOM SHEET (v3: swipe to dismiss)
 // ══════════════════════════════════════════════════════════
 function openSheet(d, i) {
-  _d = d; _i = i;
-  const sub = S.subs[i];
-  const v   = sub.log[d] || 0;
-  const c   = clr(i);
-
-  // ── Standard sheet content ──────────────────────────────
-  document.getElementById('sheetTitle').textContent =
-    `يوم ${d + 1}  •  ${dayLabel(d)}  —  ${sub.name}`;
-  document.getElementById('sheetHint').textContent =
-    v > 0 ? `المدفوع: ${fmt(v)} ل.س` : 'لم يُسجَّل دفع — نقرتان لـ 10,000 فوراً';
-
+  _d=d; _i=i;
+  const sub=S.subs[i], v=sub.log[d]||0, c=clr(i);
+  document.getElementById('sheetTitle').textContent = `يوم ${d+1}  •  ${dayLabel(d)}  —  ${sub.name}`;
+  document.getElementById('sheetHint').textContent  = v>0 ? `المدفوع: ${fmt(v)} ل.س` : 'لم يُسجَّل دفع — نقرتان لـ 10,000 فوراً';
   const btn = document.getElementById('sheetDefBtn');
-  btn.textContent      = `✓ تأكيد الافتراضي  (${fmt(DFLT_AMT)} ل.س)`;
-  btn.style.background = c;
-
-  document.getElementById('sheetClearBtn').style.display = v > 0 ? '' : 'none';
+  btn.textContent = `✓ تأكيد الافتراضي  (${fmt(DFLT_AMT)} ل.س)`; btn.style.background = c;
+  document.getElementById('sheetClearBtn').style.display = v>0 ? '' : 'none';
   document.getElementById('sheetInp').value = '';
-
-  // ── Debt warning banner ─────────────────────────────────
-  const debtWarn = document.getElementById('sheetDebtWarn');
-  const debtText = document.getElementById('sheetDebtWarnText');
-  if (debtWarn) {
-    const { debt, missedDays } = calcDebt(i);
-    if (debt > 0) {
-      debtWarn.classList.remove('hidden');
-      if (debtText) {
-        debtText.textContent = missedDays > 1
-          ? `لديك دين ${fmt(debt)} ل.س (${missedDays} أيام فائتة) — سيُسدَّد الدين أولاً`
-          : `لديك دين ${fmt(debt)} ل.س — سيُسدَّد قبل احتساب أي تقدم`;
-      }
-    } else {
-      debtWarn.classList.add('hidden');
-    }
-  }
-
-  document.getElementById('sheet').classList.add('open');
-  setTimeout(() => document.getElementById('sheetInp').focus(), 280);
+  const ov = document.getElementById('sheet');
+  ov.style.display = 'flex';
+  requestAnimationFrame(()=>{
+    ov.style.opacity = '1';
+    document.getElementById('sheetBox').style.transform = 'translateY(0)';
+  });
+  setTimeout(()=>document.getElementById('sheetInp').focus(), 350);
 }
 
-function closeSheet() { document.getElementById('sheet').classList.remove('open'); }
+function closeSheet() {
+  const ov = document.getElementById('sheet');
+  document.getElementById('sheetBox').style.transform = 'translateY(100%)';
+  ov.style.opacity = '0';
+  setTimeout(()=>{ ov.style.display = 'none'; }, 300);
+}
 
-// confirmDefault: called from the sheet's default-amount button
-function confirmDefault() { applyDefault(_d, _i); closeSheet(); }
+function confirmDefault() { applyDefault(_d,_i); closeSheet(); }
 
 function confirmCustom() {
-  const raw = document.getElementById('sheetInp').value.replace(/\D/g, '');
-  const v   = Math.abs(parseInt(raw) || 0);
+  const raw = document.getElementById('sheetInp').value.replace(/\D/g,'');
+  const v   = Math.abs(parseInt(raw)||0);
   if (!v) { document.getElementById('sheetInp').focus(); return; }
-
-  // Snapshot debt before writing — same pattern as applyDefault
-  const debtBefore = calcDebt(_i).debt;
-
-  S.subs[_i].log[_d] = Math.min(v, MAX_INPUT);
-  save();
-  updateCell(_d, _i);
-  renderGrand();
-  renderSubCards();
-  renderSummary();
-  renderChart();
-  if (_i === mySubIndex) renderPersonalPage();
-
-  showPaymentToast(debtBefore, v, _i);
+  S.subs[_i].log[_d] = Math.min(v,MAX_INPUT); save();
+  updateCell(_d,_i); renderGrand(); renderSubCards(); renderChart();
+  if (_i===mySubIndex) renderPersonalPage();
   closeSheet();
 }
 
 function clearDay() {
-  S.subs[_i].log[_d] = 0;
-  save();
-  updateCell(_d, _i);
-  renderGrand();
-  renderSubCards();
-  renderSummary();
-  renderChart();
-  if (_i === mySubIndex) renderPersonalPage();
+  S.subs[_i].log[_d] = 0; save();
+  updateCell(_d,_i); renderGrand(); renderSubCards(); renderChart();
+  if (_i===mySubIndex) renderPersonalPage();
   closeSheet();
 }
 
@@ -2989,8 +1881,39 @@ function openPersonalTodaySheet() {
 }
 window.openPersonalTodaySheet = openPersonalTodaySheet;
 
+// Swipe-to-dismiss for bottom sheet
+(function() {
+  const box = document.getElementById('sheetBox');
+  let startY = 0, currentY = 0, isDragging = false;
+  box.addEventListener('touchstart', e => {
+    startY = e.touches[0].clientY;
+    isDragging = true;
+    box.style.transition = 'none';
+  }, { passive: true });
+  box.addEventListener('touchmove', e => {
+    if (!isDragging) return;
+    currentY = e.touches[0].clientY;
+    const diff = currentY - startY;
+    if (diff > 0) {
+      box.style.transform = `translateY(${diff}px)`;
+    }
+  }, { passive: true });
+  box.addEventListener('touchend', () => {
+    if (!isDragging) return;
+    isDragging = false;
+    box.style.transition = '';
+    const diff = currentY - startY;
+    if (diff > 80) {
+      closeSheet();
+    } else {
+      box.style.transform = 'translateY(0)';
+    }
+    startY = currentY = 0;
+  });
+})();
+
 // ══════════════════════════════════════════════════════════
-//  ADD / REMOVE USERS (admin only)
+//  ADD / REMOVE USERS
 // ══════════════════════════════════════════════════════════
 function delUser(i) {
   if (myRole!=='admin' || S.subs.length<=1) return;
@@ -3102,12 +2025,13 @@ function buildReport(subs) {
 }
 
 function confirmArchive() {
-  const label=document.getElementById('archLabelInp').value.trim()||`دورة ${dayLabel(0)} → ${dayLabel(CYCLE_LEN-1)}`;
+  const label=document.getElementById('archLabelInp').value.trim().slice(0,50)||`دورة ${dayLabel(0)} → ${dayLabel(CYCLE_LEN-1)}`;
   S.archive.push({ label, date:new Date().toLocaleDateString('ar'), startDate:S.startDate, subs:deepClone(S.subs) });
   S.subs.forEach(s=>{ s.log=Array(CYCLE_LEN).fill(0); });
   const td=new Date(); td.setDate(td.getDate()+1);
   S.startDate=td.toISOString().slice(0,10);
   _tableSubCount=-1; save(); closeModal('modalArchiveConfirm');
+  toast('تمت الأرشفة بنجاح', 'ok');
 }
 
 function openArchiveList() {
@@ -3166,6 +2090,7 @@ function restoreArchive(i) {
   S.subs=deepClone(m.subs); S.startDate=m.startDate||S.startDate;
   S.archive.splice(i,1); _tableSubCount=-1; save();
   closeModal('modalArchView'); closeModal('modalArchList');
+  toast('تمت الاستعادة', 'ok');
 }
 
 function deleteArchive(i) {
@@ -3187,6 +2112,7 @@ function confirmClear() {
   if (myRole!=='admin') return;
   S.subs.forEach(s=>{ s.log=Array(CYCLE_LEN).fill(0); });
   _tableSubCount=-1; save(); closeModal('modalClear');
+  toast('تم مسح البيانات', 'warn');
 }
 window.confirmClear = confirmClear;
 
@@ -3198,6 +2124,7 @@ function exportJSON() {
   const url=URL.createObjectURL(blob);
   const a=document.createElement('a'); a.href=url; a.download=`savings_${S.startDate||'backup'}.json`;
   a.click(); URL.revokeObjectURL(url);
+  toast('تم تصدير البيانات', 'ok');
 }
 function triggerImport() { document.getElementById('importFile').value=''; document.getElementById('importFile').click(); }
 function importJSON(e) {
@@ -3213,6 +2140,7 @@ function importJSON(e) {
         if (!Array.isArray(s.log))     throw new Error(`سجل المشترك ${i+1} غير صحيح.`);
       });
       S=normalizeState(parsed); _tableSubCount=-1; save();
+      toast('تم استيراد البيانات', 'ok');
     } catch(err) { document.getElementById('importErrText').textContent=err.message; openModal('modalImportErr'); }
   };
   reader.readAsText(file);
@@ -3232,12 +2160,15 @@ window.closeSheet     = closeSheet;
 window.confirmDefault = confirmDefault;
 window.confirmCustom  = confirmCustom;
 window.clearDay       = clearDay;
+window.toggleBatchMode = toggleBatchMode;
+window.batchPaySelected = batchPaySelected;
+window.shareProgress   = shareProgress;
+window.nextQuote       = nextQuote;
+window.toggleTheme     = toggleTheme;
 
 // ══════════════════════════════════════════════════════════
 //  SCREEN MANAGEMENT
 // ══════════════════════════════════════════════════════════
-
-/** Top-level screen: login | loading | app | locked */
 function showScreen(name) {
   document.getElementById('screen-login').classList.toggle('visible', name==='login');
   document.getElementById('overlay-loading').style.display = name==='loading' ? 'flex' : 'none';
@@ -3245,7 +2176,6 @@ function showScreen(name) {
   document.getElementById('screen-locked').classList.toggle('visible', name==='locked');
 }
 
-/** Inner app screen: personal | shared | settings */
 function showAppScreen(name) {
   ['personal','shared','settings'].forEach(n => {
     const el = document.getElementById('screen-'+n);
@@ -3259,14 +2189,12 @@ function showAppScreen(name) {
     btn.classList.toggle('active', btn.dataset.screen === name));
   currentScreen = name;
 
-  // Refresh visible screen
   if (name==='shared')   { if(chart) chart.resize(); render(); }
   if (name==='personal') renderPersonalPage();
   if (name==='settings') renderAdminSettings();
 }
 window.showAppScreen = showAppScreen;
 
-/** Show/hide all role-dependent UI elements after role is known */
 function updateRoleUI() {
   const isAdmin = myRole === 'admin';
   document.querySelectorAll('.admin-only').forEach(el =>
@@ -3283,7 +2211,9 @@ function setSyncStatus(st) {
   const el = document.getElementById('syncDot');
   if (!el) return;
   el.className = 'sync-dot ' + st;
-  el.title = { synced:'محفوظ ☁️', saving:'جاري الحفظ...', offline:'غير متصل ⚠️' }[st]||'';
+  const labels = { synced:'محفوظ ☁️', saving:'جاري الحفظ...', offline:'غير متصل ⚠️' };
+  let extra = _pendingWrites > 0 ? ` (${_pendingWrites} معلّق)` : '';
+  el.title = (labels[st]||'') + extra;
 }
 
 function setLoadingMsg(msg) {
@@ -3307,6 +2237,7 @@ window.addEventListener('online',()=>{
   setSyncStatus('synced');
   const b=document.getElementById('conn-banner');
   if(b) b.style.display='none';
+  toast('تمت المزامنة ☁️', 'ok');
 });
 
 // ══════════════════════════════════════════════════════════
@@ -3333,36 +2264,20 @@ window.signOutUser  = signOutUser;
 onAuthStateChanged(auth, user => {
   if (user) {
     currentUser = user;
-
-    // Update avatar in personal header
     const av = document.getElementById('userAvatar');
     if (av) {
       if (user.photoURL) { av.style.backgroundImage=`url(${user.photoURL})`; av.textContent=''; }
       else av.textContent = user.displayName?.[0]||'👤';
       av.title = `${user.displayName||user.email} — اضغط للخروج`;
     }
-
     showScreen('loading');
-    initUserAccess(user);   // ← everything flows from here
-
+    initUserAccess(user);
   } else {
     showScreen('login');
     document.getElementById('btnGoogle').disabled = false;
   }
 });
 
-// ══════════════════════════════════════════════════════════
-//  onAuthStateChanged handles init — no manual boot needed
-// ══════════════════════════════════════════════════════════
-
 </script>
-<!-- ══ SHARED CELL TOOLTIP ════════════════════════════════ -->
-<!-- Single floating element repositioned by JS on hover/tap  -->
-<div id="cellTip">
-  <div class="tip-amount" id="tipAmount">—</div>
-  <span class="tip-type"  id="tipType">—</span>
-  <div class="tip-detail" id="tipDetail"></div>
-</div>
-
 </body>
 </html>
