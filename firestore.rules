@@ -1,0 +1,257 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ── Shared Hardened Primitives ──────────────────────────
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function isValidCurrencyCode(code) {
+      return code is string && code.size() >= 3 && code.size() <= 5 && code.matches('^[A-Z]{3,5}$');
+    }
+
+    function isValidDateString(dateStr) {
+      return dateStr is string && dateStr.size() == 10 && dateStr.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidMonthKey(monthKey) {
+      return monthKey is string && monthKey.size() == 7 && monthKey.matches('^\\d{4}-\\d{2}$');
+    }
+
+    function isPositiveAmount(val) {
+      return (val is int || val is float) && val > 0 && val <= 999999999999;
+    }
+
+    // ── Entity Validation Blueprints ────────────────────────
+    function isValidProfile(data, userId) {
+      return data.keys().hasAll(['id', 'ownerUid', 'displayName', 'baseCurrency', 'monthlySavingsGoal', 'theme', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerUid', 'displayName', 'baseCurrency', 'monthlySavingsGoal', 'theme', 'storageMode', 'createdAt', 'updatedAt'])
+        && data.id == 'profile'
+        && data.ownerUid == userId
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
+        && isValidCurrencyCode(data.baseCurrency)
+        && isPositiveAmount(data.monthlySavingsGoal)
+        && data.theme in ['light', 'dark']
+        && (!('storageMode' in data) || data.storageMode in ['local', 'firebase'])
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTransaction(data, userId, txId) {
+      let hasIncomeLabel = data.type == 'income' && ('source' in data) && data.source is string && data.source.size() >= 1 && data.source.size() <= 60 && !('category' in data);
+      let hasExpenseLabel = data.type == 'expense' && ('category' in data) && data.category is string && data.category.size() >= 1 && data.category.size() <= 60 && !('source' in data);
+      return data.keys().hasAll(['id', 'ownerUid', 'type', 'amount', 'currency', 'date', 'note', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerUid', 'type', 'amount', 'currency', 'date', 'source', 'category', 'note', 'createdAt', 'updatedAt'])
+        && data.id == txId
+        && data.ownerUid == userId
+        && (hasIncomeLabel || hasExpenseLabel)
+        && isPositiveAmount(data.amount)
+        && isValidCurrencyCode(data.currency)
+        && isValidDateString(data.date)
+        && data.note is string && data.note.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSaving(data, userId, savingId) {
+      return data.keys().hasAll(['id', 'ownerUid', 'amount', 'currency', 'date', 'note', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerUid', 'amount', 'currency', 'date', 'note', 'createdAt', 'updatedAt'])
+        && data.id == savingId
+        && data.ownerUid == userId
+        && isPositiveAmount(data.amount)
+        && isValidCurrencyCode(data.currency)
+        && isValidDateString(data.date)
+        && data.note is string && data.note.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCurrencyDoc(data, userId, code) {
+      return data.keys().hasAll(['code', 'ownerUid', 'name', 'symbol', 'decimals', 'isDefault', 'createdAt'])
+        && data.keys().hasOnly(['code', 'ownerUid', 'name', 'symbol', 'decimals', 'isDefault', 'createdAt', 'updatedAt'])
+        && data.code == code
+        && isValidCurrencyCode(data.code)
+        && data.ownerUid == userId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 8
+        && data.decimals is int && data.decimals >= 0 && data.decimals <= 4
+        && data.isDefault is bool
+        && data.createdAt is timestamp
+        && (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidNamedLookup(data, userId, itemId) {
+      return data.keys().hasAll(['id', 'ownerUid', 'name', 'isDefault', 'createdAt'])
+        && data.keys().hasOnly(['id', 'ownerUid', 'name', 'isDefault', 'createdAt', 'updatedAt'])
+        && data.id == itemId
+        && data.ownerUid == userId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && data.isDefault is bool
+        && data.createdAt is timestamp
+        && (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidMonthlyReport(data, userId, reportId) {
+      return data.keys().hasAll(['id', 'ownerUid', 'month', 'savingsGoal', 'byCurrency', 'goalProgress', 'generatedAt'])
+        && data.keys().hasOnly(['id', 'ownerUid', 'month', 'savingsGoal', 'byCurrency', 'goalProgress', 'generatedAt'])
+        && data.id == reportId
+        && data.month == reportId
+        && isValidMonthKey(data.month)
+        && data.ownerUid == userId
+        && isPositiveAmount(data.savingsGoal)
+        && data.byCurrency is map
+        && data.goalProgress is map
+        && data.generatedAt is timestamp;
+    }
+
+    // ── User-Isolated Collections ───────────────────────────
+    match /users/{userId} {
+      match /settings/profile {
+        allow get: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && isValidProfile(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isOwner(userId)
+          && isValidProfile(incoming(), userId)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'baseCurrency', 'monthlySavingsGoal', 'theme', 'storageMode', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      match /transactions/{transactionId} {
+        allow get: if isOwner(userId) && isValidId(transactionId);
+        allow list: if isOwner(userId) && existing().ownerUid == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(transactionId)
+          && isValidTransaction(incoming(), userId, transactionId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isOwner(userId)
+          && isValidId(transactionId)
+          && isValidTransaction(incoming(), userId, transactionId)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().type == existing().type
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['amount', 'currency', 'date', 'source', 'category', 'note', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(transactionId);
+      }
+
+      match /savings_entries/{savingId} {
+        allow get: if isOwner(userId) && isValidId(savingId);
+        allow list: if isOwner(userId) && existing().ownerUid == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(savingId)
+          && isValidSaving(incoming(), userId, savingId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isOwner(userId)
+          && isValidId(savingId)
+          && isValidSaving(incoming(), userId, savingId)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['amount', 'currency', 'date', 'note', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(savingId);
+      }
+
+      match /currencies/{currencyCode} {
+        allow get: if isOwner(userId) && isValidCurrencyCode(currencyCode);
+        allow list: if isOwner(userId) && existing().ownerUid == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidCurrencyCode(currencyCode)
+          && isValidCurrencyDoc(incoming(), userId, currencyCode)
+          && incoming().createdAt == request.time;
+        allow update: if isOwner(userId)
+          && isValidCurrencyCode(currencyCode)
+          && isValidCurrencyDoc(incoming(), userId, currencyCode)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().code == existing().code
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'symbol', 'decimals', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidCurrencyCode(currencyCode) && existing().isDefault == false;
+      }
+
+      match /categories/{categoryId} {
+        allow get: if isOwner(userId) && isValidId(categoryId);
+        allow list: if isOwner(userId) && existing().ownerUid == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(categoryId)
+          && isValidNamedLookup(incoming(), userId, categoryId)
+          && incoming().createdAt == request.time;
+        allow update: if isOwner(userId)
+          && isValidId(categoryId)
+          && isValidNamedLookup(incoming(), userId, categoryId)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(categoryId) && existing().isDefault == false;
+      }
+
+      match /income_sources/{sourceId} {
+        allow get: if isOwner(userId) && isValidId(sourceId);
+        allow list: if isOwner(userId) && existing().ownerUid == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(sourceId)
+          && isValidNamedLookup(incoming(), userId, sourceId)
+          && incoming().createdAt == request.time;
+        allow update: if isOwner(userId)
+          && isValidId(sourceId)
+          && isValidNamedLookup(incoming(), userId, sourceId)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(sourceId) && existing().isDefault == false;
+      }
+
+      match /monthly_reports/{reportId} {
+        allow get: if isOwner(userId) && isValidMonthKey(reportId);
+        allow list: if isOwner(userId) && existing().ownerUid == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidMonthKey(reportId)
+          && isValidMonthlyReport(incoming(), userId, reportId)
+          && incoming().generatedAt == request.time;
+        allow update: if isOwner(userId)
+          && isValidMonthKey(reportId)
+          && isValidMonthlyReport(incoming(), userId, reportId)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().month == existing().month
+          && incoming().generatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['savingsGoal', 'byCurrency', 'goalProgress', 'generatedAt']);
+        allow delete: if isOwner(userId) && isValidMonthKey(reportId);
+      }
+    }
+  }
+}

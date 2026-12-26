@@ -1,0 +1,2293 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+<meta name="theme-color" content="#07070f">
+<title>نظام الادخار</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🏦</text></svg>">
+<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;900&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+
+<!--
+╔══════════════════════════════════════════════════════════════════╗
+║  FIRESTORE SECURITY RULES  (v2 — user-isolated)                 ║
+║  Firebase Console → Firestore Database → Rules                   ║
+╠══════════════════════════════════════════════════════════════════╣
+║  rules_version = '2';                                            ║
+║  service cloud.firestore {                                       ║
+║    match /databases/{database}/documents {                       ║
+║                                                                  ║
+║      match /settings/config {                                    ║
+║        allow read: if request.auth != null;                      ║
+║        allow write: if request.auth != null && (                 ║
+║          resource == null ||                                     ║
+║          request.auth.uid in resource.data.allowedUids           ║
+║        );                                                        ║
+║      }                                                           ║
+║                                                                  ║
+║      match /savings/{document} {                                 ║
+║        allow read, write: if request.auth != null &&             ║
+║          request.auth.uid in                                     ║
+║            get(/databases/$(database)/documents/settings/config) ║
+║              .data.allowedUids;                                  ║
+║      }                                                           ║
+║    }                                                             ║
+║  }                                                               ║
+╚══════════════════════════════════════════════════════════════════╝
+-->
+
+<style>
+/* ═══════════════════════════════════════════════════
+   DESIGN TOKENS v3.0 — WCAG AA enforced
+   ═══════════════════════════════════════════════════ */
+:root {
+  --bg:    #07070f;
+  --bg2:   #0e0e1c;
+  --sur:   rgba(255,255,255,.055);
+  --sur2:  rgba(255,255,255,.035);
+  --brd:   rgba(255,255,255,.09);
+  --brd2:  rgba(255,255,255,.14);
+  --text:  #f1f1fa;
+  --sub:   #9ca3af;
+  --dim:   #6b7b8e;
+  --red:   #f87171;
+  --warn:  #fbbf24;
+  --green: #4ade80;
+  --blue:  #60a5fa;
+  --today-bg:  rgba(239,68,68,.14);
+  --today-acc: #ef4444;
+  --c0:#818cf8; --c1:#fbbf24; --c2:#34d399;
+  --c3:#f472b6; --c4:#60a5fa; --c5:#a78bfa;
+  --radius-sm: 8px; --radius-md: 14px; --radius-lg: 20px;
+  --t-fast: .18s; --t-med: .3s; --t-slow: .55s;
+  --card-shadow: 0 2px 12px rgba(0,0,0,.2);
+  --card-glow: inset 0 1px 0 rgba(255,255,255,.06);
+}
+/* Light theme */
+[data-theme="light"] {
+  --bg:    #f0f1f5;
+  --bg2:   #ffffff;
+  --sur:   rgba(0,0,0,.04);
+  --sur2:  rgba(0,0,0,.025);
+  --brd:   rgba(0,0,0,.08);
+  --brd2:  rgba(0,0,0,.12);
+  --text:  #1a1a2e;
+  --sub:   #6b7280;
+  --dim:   #9ca3af;
+  --card-shadow: 0 2px 8px rgba(0,0,0,.06);
+  --card-glow: inset 0 1px 0 rgba(255,255,255,.8);
+}
+[data-theme="light"] .log-tbl thead th { background:var(--bg2); }
+[data-theme="light"] .td-day { background:var(--bg); box-shadow:-2px 0 6px rgba(0,0,0,.06); }
+[data-theme="light"] .today-row td:not(.td-day) { background:rgba(239,68,68,.06); }
+[data-theme="light"] #bottom-nav { background:rgba(255,255,255,.97); }
+[data-theme="light"] .sheet-box { background:var(--bg2); border-color:var(--brd); }
+[data-theme="light"] .modal-box { background:var(--bg2); border-color:var(--brd); }
+[data-theme="light"] #screen-login { background:var(--bg); background-image:radial-gradient(ellipse 70% 50% at 50% 0%, rgba(129,140,248,.08) 0%, transparent 65%); }
+[data-theme="light"] #overlay-loading { background:var(--bg); }
+[data-theme="light"] .spinner { border-color:rgba(0,0,0,.1); border-top-color:#818cf8; }
+[data-theme="light"] #screen-locked { background:var(--bg); }
+
+/* ── Reset ─────────────────────────────────────── */
+*, *::before, *::after { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+html, body { background:var(--bg); }
+body {
+  font-family:'Cairo',sans-serif;
+  color:var(--text);
+  min-height:100vh;
+  padding:14px 11px 74px;
+  transition: background var(--t-med), color var(--t-med);
+}
+.wrap { max-width:500px; margin:0 auto; }
+
+/* ── Toast ──────────────────────────────────────── */
+#toast-wrap {
+  position:fixed; top:12px; left:50%; transform:translateX(-50%);
+  z-index:500; display:flex; flex-direction:column; gap:6px;
+  pointer-events:none; width:92%; max-width:420px;
+}
+.toast {
+  padding:11px 14px; border-radius:12px; font-size:.76rem; font-weight:700;
+  color:#fff; pointer-events:auto; display:flex; align-items:center; gap:8px;
+  animation:toastIn .35s cubic-bezier(.22,1,.36,1);
+  box-shadow:0 6px 20px rgba(0,0,0,.3);
+}
+.toast.out { animation:toastOut .3s ease forwards; }
+.toast-ok   { background:rgba(34,197,94,.92); }
+.toast-err  { background:rgba(239,68,68,.92); }
+.toast-info { background:rgba(99,102,241,.92); }
+.toast-warn { background:rgba(245,158,11,.92); }
+.toast-undo { cursor:pointer; opacity:.85; text-decoration:underline; margin-right:auto; }
+@keyframes toastIn  { from{opacity:0;transform:translateY(-18px)} to{opacity:1;transform:translateY(0)} }
+@keyframes toastOut { to{opacity:0;transform:translateY(-18px)} }
+
+/* ── Connection Banner ─────────────────────────── */
+#conn-banner {
+  display:none;
+  background:rgba(239,68,68,.12); border:1px solid rgba(239,68,68,.25);
+  border-radius:10px; padding:9px 13px;
+  font-size:.74rem; color:var(--red); font-weight:700;
+  margin-bottom:10px; text-align:center;
+}
+
+/* ── Header ────────────────────────────────────── */
+.hdr { display:flex; align-items:center; justify-content:space-between; margin-bottom:13px; gap:6px; }
+.hdr-title { font-size:1rem; font-weight:900; }
+.hdr-sub   { font-size:.67rem; color:var(--sub); margin-top:2px; }
+.hdr-r     { display:flex; align-items:center; gap:5px; flex-shrink:0; }
+
+/* ── Sync dot ──────────────────────────────────── */
+.sync-dot { width:7px; height:7px; border-radius:50%; flex-shrink:0; transition:background .3s; }
+.sync-dot.synced  { background:#34d399; }
+.sync-dot.saving  { background:#fbbf24; animation:blink 1s infinite; }
+.sync-dot.offline { background:#f87171; }
+@keyframes blink { 0%,100%{opacity:1} 50%{opacity:.3} }
+
+/* ── Generic buttons ───────────────────────────── */
+.ibtn {
+  padding:7px 11px; border-radius:99px;
+  border:1px solid var(--brd); background:var(--sur);
+  color:var(--sub); font-family:inherit; font-size:.72rem; font-weight:700;
+  cursor:pointer; white-space:nowrap; transition:all var(--t-fast);
+}
+.ibtn:hover    { color:var(--text); border-color:var(--brd2); }
+.ibtn.accent   { background:rgba(129,140,248,.12); border-color:rgba(129,140,248,.25); color:#818cf8; }
+.ibtn:disabled { opacity:.4; cursor:not-allowed; }
+
+/* ── Card (glassmorphism v3) ────────────────────── */
+.card {
+  background:var(--sur); border:1px solid var(--brd);
+  border-radius:var(--radius-md); padding:14px; margin-bottom:10px;
+  box-shadow: var(--card-shadow), var(--card-glow);
+  backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px);
+  transition: transform var(--t-fast), box-shadow var(--t-fast), background var(--t-med), border-color var(--t-med);
+}
+.card:hover { transform:translateY(-1px); box-shadow:0 4px 18px rgba(0,0,0,.25), var(--card-glow); }
+
+/* ── Screen transitions ────────────────────────── */
+.screen-panel { display:none; }
+.screen-panel.active-screen { display:block; animation:fadeIn .25s ease; }
+@keyframes fadeIn { from{opacity:0;transform:translateY(6px)} to{opacity:1;transform:translateY(0)} }
+
+/* ── Grand Progress ────────────────────────────── */
+.prog-row  { display:flex; justify-content:space-between; align-items:center; margin-bottom:9px; }
+.prog-amt  { font-size:1.35rem; font-weight:900; line-height:1; }
+.prog-amt small { font-size:.63rem; font-weight:400; color:var(--dim); margin-right:2px; }
+.prog-pct  { font-size:.95rem; font-weight:900; }
+.prog-tgt  { font-size:.68rem; color:var(--dim); }
+.bar       { height:7px; background:rgba(255,255,255,.06); border-radius:99px; overflow:hidden; }
+.bar-fill  {
+  height:100%; border-radius:99px;
+  background:linear-gradient(90deg,#818cf8,#34d399);
+  background-size:200% 100%;
+  transition:width var(--t-slow) ease;
+  animation:shimmer 2.5s ease infinite;
+}
+@keyframes shimmer { 0%{background-position:200% 0} 100%{background-position:-200% 0} }
+.prog-foot { display:flex; justify-content:space-between; font-size:.68rem; color:var(--dim); margin-top:5px; }
+.red { color:var(--red); font-weight:700; }
+
+/* ── Subscriber Cards ──────────────────────────── */
+.sub-scroll { display:flex; gap:9px; overflow-x:auto; padding-bottom:4px; margin-bottom:10px; }
+.sub-scroll::-webkit-scrollbar       { height:3px; }
+.sub-scroll::-webkit-scrollbar-thumb { background:rgba(255,255,255,.1); border-radius:99px; }
+.sub-card {
+  flex:0 0 186px; background:var(--sur); border:1px solid var(--brd);
+  border-radius:13px; padding:12px 11px; border-top:3px solid transparent;
+  backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px);
+}
+.sub-name-row { display:flex; align-items:center; justify-content:space-between; margin-bottom:8px; gap:4px; }
+.sub-name     { font-size:.83rem; font-weight:700; cursor:pointer; display:flex; align-items:center; gap:3px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.sub-name.readonly { cursor:default; }
+.sub-name:not(.readonly):hover { opacity:.75; }
+.sub-del   { background:none; border:none; cursor:pointer; color:var(--dim); font-size:.78rem; padding:2px 4px; border-radius:5px; flex-shrink:0; line-height:1; }
+.sub-del:hover { color:var(--red); }
+.sub-name-inp { background:transparent; border:none; border-bottom:2px solid currentColor; color:inherit; font-family:inherit; font-size:.83rem; font-weight:700; outline:none; width:100%; }
+.sub-amount { font-size:1.15rem; font-weight:900; line-height:1.1; }
+.sub-of     { font-size:.63rem; color:var(--dim); margin-bottom:8px; }
+.sub-target-inp {
+  background:rgba(255,255,255,.06); border:1px solid var(--brd); border-radius:6px;
+  padding:3px 7px; font-family:inherit; font-size:.72rem; color:var(--text);
+  outline:none; width:100%; margin-bottom:7px; text-align:center;
+}
+.sub-bar      { height:3px; background:rgba(255,255,255,.05); border-radius:99px; overflow:hidden; margin-bottom:8px; }
+.sub-bar-fill { height:100%; border-radius:99px; transition:width .4s; }
+.chips     { display:flex; gap:3px; flex-wrap:wrap; }
+.chip      { font-size:.61rem; font-weight:700; padding:2px 7px; border-radius:99px; }
+.chip-ok   { background:rgba(74,222,128,.11);  color:#4ade80; }
+.chip-bad  { background:rgba(248,113,113,.11); color:#f87171; }
+.chip-n    { background:rgba(255,255,255,.06); color:var(--sub); }
+
+/* ── Chart ─────────────────────────────────────── */
+.chart-lbl { font-size:.73rem; font-weight:700; color:var(--sub); margin-bottom:10px; }
+#myChart   { max-height:155px; }
+
+/* ── Table ─────────────────────────────────────── */
+.tbl-wrap { overflow-x:auto; }
+.tbl-wrap::-webkit-scrollbar       { height:3px; }
+.tbl-wrap::-webkit-scrollbar-thumb { background:rgba(255,255,255,.08); border-radius:99px; }
+.log-tbl { width:100%; border-collapse:collapse; table-layout:auto; }
+.log-tbl thead th {
+  position:sticky; top:0; z-index:10; background:var(--bg2);
+  font-size:.68rem; font-weight:700; color:var(--sub);
+  padding:7px 5px 9px; border-bottom:1px solid var(--brd);
+  text-align:center; white-space:nowrap;
+}
+.log-tbl thead th.th-day {
+  position:sticky; top:0; right:0; z-index:20;
+  text-align:right; padding-right:9px; min-width:62px;
+  box-shadow:-2px 0 8px rgba(0,0,0,.5);
+}
+.log-tbl tbody td { border-bottom:1px solid rgba(255,255,255,.024); padding:1px 2px; }
+.log-tbl tbody tr:last-child td { border-bottom:none; }
+.td-day {
+  position:sticky; right:0; z-index:2; background:var(--bg);
+  padding:4px 9px 4px 4px !important; vertical-align:middle; white-space:nowrap;
+  box-shadow:-2px 0 8px rgba(0,0,0,.5);
+  border-right:3px solid transparent; min-width:62px;
+}
+.td-day-num  { font-size:.74rem; font-weight:700; color:var(--sub); line-height:1.2; }
+.td-day-date { font-size:.6rem; color:var(--dim); line-height:1; }
+.today-row .td-day { border-right-color:var(--today-acc) !important; background:var(--bg); }
+.today-row .td-day .td-day-num { color:var(--today-acc); }
+.today-row td:not(.td-day) { background:var(--today-bg); }
+
+/* ── Day Cell ──────────────────────────────────── */
+.day-cell {
+  min-height:44px; min-width:86px;
+  display:flex; align-items:center; justify-content:center;
+  cursor:pointer; font-size:.76rem; font-weight:700;
+  border-radius:8px; transition:filter var(--t-fast), transform .1s;
+  padding:4px 5px; user-select:none;
+}
+.day-cell.readonly { cursor:default; }
+.day-cell:not(.readonly):hover  { filter:brightness(1.25); }
+.day-cell:not(.readonly):active { transform:scale(.93); }
+.day-cell.unpaid { color:var(--dim); }
+.day-cell.paid   { color:var(--text); }
+.day-cell.missed-past { background:rgba(248,113,113,.07)!important; color:rgba(248,113,113,.55)!important; border:1px dashed rgba(248,113,113,.2); }
+
+/* ── Week separator ────────────────────────────── */
+.week-sep td { border-bottom:2px solid rgba(255,255,255,.13)!important; }
+.week-label { position:relative; }
+.week-label::after {
+  content:attr(data-week); position:absolute; left:4px; top:50%;
+  transform:translateY(-50%);
+  font-size:.52rem; font-weight:700; color:var(--dim);
+  white-space:nowrap; pointer-events:none;
+}
+
+/* ── Bottom Sheet (v3: spring slide + swipe) ───── */
+.sheet-ov {
+  display:none; position:fixed; inset:0;
+  background:rgba(0,0,0,.78); backdrop-filter:blur(6px);
+  z-index:100; align-items:flex-end; justify-content:center;
+  opacity:0; transition:opacity var(--t-med);
+}
+.sheet-ov.open { display:flex; opacity:1; }
+.sheet-box {
+  background:var(--bg2); border:1px solid rgba(255,255,255,.11);
+  border-radius:20px 20px 0 0; padding:16px 18px 42px;
+  width:100%; max-width:500px;
+  transform:translateY(100%); transition:transform .35s cubic-bezier(.32,.72,0,1);
+  touch-action:none;
+}
+.sheet-ov.open .sheet-box { transform:translateY(0); }
+.sheet-drag    { width:34px; height:4px; background:rgba(255,255,255,.13); border-radius:99px; margin:0 auto 14px; }
+.sheet-title   { font-size:.96rem; font-weight:700; margin-bottom:3px; }
+.sheet-hint    { font-size:.73rem; color:var(--sub); margin-bottom:13px; }
+.sheet-def     {
+  width:100%; padding:13px; border-radius:11px; border:none;
+  font-family:inherit; font-size:.9rem; font-weight:700; color:#fff;
+  margin-bottom:11px; cursor:pointer; transition:opacity var(--t-fast);
+}
+.sheet-def:hover { opacity:.85; }
+.sheet-div     { display:flex; align-items:center; gap:8px; font-size:.68rem; color:var(--dim); margin-bottom:10px; }
+.sheet-div::before,.sheet-div::after { content:''; flex:1; height:1px; background:var(--brd); }
+.sheet-inp-row { display:flex; gap:7px; margin-bottom:9px; align-items:center; }
+.sheet-inp     {
+  flex:1; background:rgba(255,255,255,.05); border:1px solid rgba(255,255,255,.1);
+  border-radius:10px; padding:12px; font-family:inherit;
+  font-size:1rem; font-weight:700; color:var(--text);
+  outline:none; text-align:center;
+}
+.sheet-inp:focus { border-color:rgba(255,255,255,.26); }
+.sheet-save  { padding:12px 15px; border-radius:10px; border:none; background:rgba(255,255,255,.08); color:var(--text); font-family:inherit; font-size:.82rem; font-weight:700; cursor:pointer; }
+.sheet-clear { width:100%; padding:9px; border-radius:10px; border:1px solid rgba(248,113,113,.2); background:rgba(248,113,113,.07); color:#f87171; font-family:inherit; font-size:.76rem; font-weight:700; cursor:pointer; }
+
+/* ── Modals ────────────────────────────────────── */
+.modal-ov {
+  display:none; position:fixed; inset:0;
+  background:rgba(0,0,0,.82); backdrop-filter:blur(6px);
+  z-index:200; align-items:center; justify-content:center; padding:16px;
+}
+.modal-ov.open { display:flex; }
+.modal-box {
+  background:var(--bg2); border:1px solid rgba(255,255,255,.1);
+  border-radius:18px; padding:22px 20px;
+  width:100%; max-width:390px; max-height:86vh; overflow-y:auto;
+  animation:modalIn .25s ease;
+}
+@keyframes modalIn { from{opacity:0;transform:scale(.95)} to{opacity:1;transform:scale(1)} }
+.modal-box::-webkit-scrollbar       { width:3px; }
+.modal-box::-webkit-scrollbar-thumb { background:rgba(255,255,255,.1); border-radius:99px; }
+.modal-title  { font-size:.96rem; font-weight:900; margin-bottom:7px; }
+.modal-text   { font-size:.79rem; color:var(--sub); margin-bottom:15px; line-height:1.65; }
+.modal-label  { display:block; font-size:.74rem; font-weight:700; color:var(--sub); margin-bottom:5px; }
+.modal-inp    {
+  background:rgba(255,255,255,.05); border:1px solid var(--brd);
+  border-radius:9px; padding:11px 12px;
+  font-family:inherit; font-size:.88rem; color:var(--text);
+  outline:none; width:100%; margin-bottom:10px;
+}
+.modal-inp:focus    { border-color:rgba(255,255,255,.23); }
+.modal-inp:disabled { opacity:.4; cursor:not-allowed; }
+.modal-btns   { display:flex; gap:8px; margin-top:4px; }
+.modal-btns button { flex:1; padding:11px; border-radius:10px; border:none; font-family:inherit; font-size:.83rem; font-weight:700; cursor:pointer; }
+.btn-cancel { background:rgba(255,255,255,.07); color:var(--text); }
+.btn-ok     { background:#6366f1; color:#fff; }
+.btn-danger { background:#ef4444; color:#fff; }
+.wide-btn   { width:100%; padding:11px; border-radius:10px; border:none; cursor:pointer; font-family:inherit; font-size:.83rem; font-weight:700; }
+.warn-box   { background:rgba(251,191,36,.08); border:1px solid rgba(251,191,36,.22); border-radius:9px; padding:9px 12px; font-size:.74rem; color:#fbbf24; margin-bottom:12px; line-height:1.55; }
+
+/* ── Archive ───────────────────────────────────── */
+.arch-item       { background:rgba(255,255,255,.03); border:1px solid var(--brd); border-radius:10px; padding:11px 13px; margin-bottom:8px; }
+.arch-item-title { font-size:.84rem; font-weight:700; margin-bottom:3px; }
+.arch-item-meta  { font-size:.68rem; color:var(--sub); margin-bottom:8px; }
+.arch-item-btns  { display:flex; gap:5px; flex-wrap:wrap; }
+.arch-item-btns button { padding:5px 11px; border-radius:99px; border:1px solid var(--brd); background:var(--sur); color:var(--sub); font-family:inherit; font-size:.68rem; font-weight:700; cursor:pointer; transition:all var(--t-fast); }
+.arch-item-btns button:hover { color:var(--text); }
+.arch-view-grid { display:grid; grid-template-columns:repeat(5,1fr); gap:3px; margin-top:8px; }
+.arch-cell      { background:rgba(255,255,255,.03); border-radius:7px; padding:5px 2px; text-align:center; font-size:.63rem; }
+.arch-cell-day  { color:var(--dim); font-size:.56rem; margin-bottom:1px; }
+.arch-cell-val  { font-weight:700; }
+
+/* ── Report ────────────────────────────────────── */
+.report-grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:14px; }
+.report-stat { background:rgba(255,255,255,.04); border:1px solid var(--brd); border-radius:10px; padding:10px 12px; text-align:center; }
+.report-stat-val { font-size:1.1rem; font-weight:900; line-height:1.2; margin-bottom:3px; }
+.report-stat-lbl { font-size:.65rem; color:var(--sub); }
+.report-person { background:rgba(255,255,255,.03); border:1px solid var(--brd); border-radius:11px; padding:12px 14px; margin-bottom:8px; border-right:3px solid transparent; }
+.report-person-name { font-size:.86rem; font-weight:700; margin-bottom:8px; }
+.report-bar-wrap { height:5px; background:rgba(255,255,255,.06); border-radius:99px; overflow:hidden; margin-bottom:7px; }
+.report-bar-fill { height:100%; border-radius:99px; }
+.report-chips    { display:flex; gap:4px; flex-wrap:wrap; }
+.report-week-grid { display:grid; grid-template-columns:repeat(4,1fr); gap:5px; margin-top:10px; }
+.report-week-cell { background:rgba(255,255,255,.04); border:1px solid var(--brd); border-radius:8px; padding:7px 4px; text-align:center; font-size:.66rem; }
+.report-week-cell-lbl { color:var(--dim); font-size:.6rem; margin-bottom:3px; }
+.report-week-cell-val { font-weight:700; }
+
+/* ── Action bar ────────────────────────────────── */
+.actions { display:flex; gap:6px; flex-wrap:wrap; justify-content:center; margin-top:8px; }
+.act-btn { padding:8px 13px; border-radius:99px; border:1px solid var(--brd); background:var(--sur); color:var(--sub); font-family:inherit; font-size:.71rem; font-weight:700; cursor:pointer; white-space:nowrap; transition:all var(--t-fast); }
+.act-btn:hover        { color:var(--text); border-color:var(--brd2); }
+.act-btn.danger       { border-color:rgba(248,113,113,.22); color:#f87171; }
+.act-btn.danger:hover { background:rgba(248,113,113,.08); }
+
+/* ── Login (v3: particles + glow) ──────────────── */
+#screen-login {
+  display:none; position:fixed; inset:0; background:var(--bg);
+  align-items:center; justify-content:center; padding:24px;
+  background-image:radial-gradient(ellipse 70% 50% at 50% 0%, rgba(129,140,248,.1) 0%, transparent 65%);
+  overflow:hidden;
+}
+#screen-login.visible { display:flex; }
+#screen-login::before, #screen-login::after {
+  content:''; position:absolute; border-radius:50%; pointer-events:none;
+  animation:floatParticle 8s ease-in-out infinite;
+}
+#screen-login::before {
+  width:200px; height:200px; top:-40px; right:-60px;
+  background:radial-gradient(circle, rgba(129,140,248,.12) 0%, transparent 70%);
+  animation-delay:0s;
+}
+#screen-login::after {
+  width:160px; height:160px; bottom:-30px; left:-40px;
+  background:radial-gradient(circle, rgba(52,211,153,.1) 0%, transparent 70%);
+  animation-delay:3s;
+}
+@keyframes floatParticle {
+  0%,100%{transform:translate(0,0) scale(1)} 25%{transform:translate(20px,-30px) scale(1.1)}
+  50%{transform:translate(-10px,20px) scale(.95)} 75%{transform:translate(15px,10px) scale(1.05)}
+}
+.login-box   { max-width:320px; width:100%; text-align:center; position:relative; z-index:1; }
+.login-icon  { font-size:3.2rem; margin-bottom:14px; animation:loginPulse 2s ease-in-out infinite; }
+@keyframes loginPulse { 0%,100%{transform:scale(1)} 50%{transform:scale(1.08)} }
+.login-title {
+  font-size:1.55rem; font-weight:900; margin-bottom:8px;
+  background:linear-gradient(100deg,#818cf8,#34d399,#818cf8);
+  background-size:200% auto;
+  -webkit-background-clip:text; -webkit-text-fill-color:transparent; background-clip:text;
+  animation:shimmerText 3s linear infinite;
+}
+@keyframes shimmerText { 0%{background-position:0% center} 100%{background-position:200% center} }
+.login-sub   { font-size:.8rem; color:var(--sub); margin-bottom:26px; line-height:1.65; }
+.btn-google  {
+  display:flex; align-items:center; justify-content:center; gap:10px;
+  width:100%; padding:13px 18px; border-radius:12px;
+  border:1px solid rgba(255,255,255,.12); background:rgba(255,255,255,.07);
+  color:var(--text); font-family:inherit; font-size:.88rem; font-weight:700;
+  cursor:pointer; transition:all .2s;
+  box-shadow:0 0 0 0 rgba(129,140,248,0);
+}
+.btn-google:hover    { background:rgba(255,255,255,.11); border-color:rgba(255,255,255,.2); box-shadow:0 0 20px rgba(129,140,248,.15); }
+.btn-google:disabled { opacity:.45; cursor:not-allowed; }
+.login-err  { font-size:.74rem; color:var(--red); min-height:18px; margin-top:10px; }
+.login-note { font-size:.67rem; color:var(--dim); margin-top:16px; line-height:1.7; }
+.avatar {
+  width:28px; height:28px; border-radius:50%;
+  background:var(--sur) center/cover; border:1px solid var(--brd);
+  cursor:pointer; overflow:hidden; flex-shrink:0;
+  display:flex; align-items:center; justify-content:center; font-size:.7rem;
+}
+
+/* ── Loading ───────────────────────────────────── */
+#overlay-loading {
+  position:fixed; inset:0; background:var(--bg);
+  display:flex; align-items:center; justify-content:center;
+  flex-direction:column; gap:14px; z-index:999;
+  font-size:.88rem; color:var(--sub);
+}
+.spinner { width:22px; height:22px; border:2px solid rgba(255,255,255,.1); border-top-color:#818cf8; border-radius:50%; animation:spin .8s linear infinite; }
+@keyframes spin { to { transform:rotate(360deg); } }
+
+/* ── Locked screen ─────────────────────────────── */
+#screen-locked {
+  display:none; position:fixed; inset:0; background:var(--bg); z-index:998;
+  align-items:center; justify-content:center;
+  flex-direction:column; gap:14px; text-align:center; padding:28px;
+}
+#screen-locked.visible { display:flex; }
+.locked-icon  { font-size:3rem; }
+.locked-title { font-size:1.2rem; font-weight:900; }
+.locked-sub   { font-size:.8rem; color:var(--sub); line-height:1.75; max-width:280px; }
+.locked-btn   { padding:10px 22px; border-radius:99px; border:1px solid var(--brd); background:var(--sur); color:var(--sub); font-family:inherit; font-size:.8rem; font-weight:700; cursor:pointer; margin-top:4px; }
+
+/* ── Bottom Navigation ─────────────────────────── */
+#bottom-nav {
+  position:fixed; bottom:0; left:0; right:0; height:62px;
+  background:rgba(7,7,15,.97); border-top:1px solid var(--brd);
+  backdrop-filter:blur(10px); -webkit-backdrop-filter:blur(10px);
+  display:flex; align-items:center; justify-content:space-around;
+  padding:0 4px; padding-bottom:env(safe-area-inset-bottom,0); z-index:50;
+}
+[data-theme="light"] #bottom-nav { background:rgba(255,255,255,.97); }
+.nav-btn {
+  display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px;
+  padding:5px 0; min-width:80px; flex:1;
+  border:none; background:none; cursor:pointer;
+  color:var(--dim); font-family:inherit; border-radius:12px;
+  transition:color .2s;
+}
+.nav-btn.active { color:#818cf8; }
+.nav-icon  { font-size:1.25rem; line-height:1; }
+.nav-label { font-size:.59rem; font-weight:700; }
+
+/* ── Personal page ─────────────────────────────── */
+.today-card { padding:16px; }
+.today-header { display:flex; align-items:center; justify-content:space-between; margin-bottom:13px; }
+.today-dayinfo { font-size:.75rem; color:var(--sub); font-weight:700; }
+.today-badge { font-size:.69rem; font-weight:700; padding:3px 10px; border-radius:99px; }
+.today-badge.paid   { background:rgba(74,222,128,.12);  color:#4ade80; }
+.today-badge.unpaid { background:rgba(248,113,113,.12); color:#f87171; }
+.today-badge.empty  { background:rgba(255,255,255,.06); color:var(--dim); }
+.pay-btn {
+  width:100%; padding:14px; border-radius:13px;
+  border:1px solid rgba(255,255,255,.1); background:rgba(255,255,255,.05);
+  color:var(--text); font-family:inherit; font-size:.88rem; font-weight:700;
+  cursor:pointer; transition:all .2s;
+}
+.pay-btn:hover    { background:rgba(255,255,255,.09); border-color:rgba(255,255,255,.2); }
+.pay-btn:disabled { opacity:.45; cursor:not-allowed; }
+.pay-btn.is-paid  { background:rgba(129,140,248,.1); border-color:rgba(129,140,248,.3); color:#818cf8; }
+
+/* ── Quote ─────────────────────────────────────── */
+.quote-card {
+  text-align:center; padding:12px 16px; cursor:pointer;
+  font-size:.73rem; color:var(--sub); line-height:1.7;
+  font-style:italic; position:relative;
+}
+.quote-card::before { content:'❝'; position:absolute; top:4px; right:12px; font-size:1.2rem; opacity:.15; font-style:normal; }
+
+/* ── Stats row ─────────────────────────────────── */
+.stats-row { display:flex; gap:9px; margin-bottom:10px; }
+.stat-card { flex:1; text-align:center; padding:14px 10px; margin-bottom:0; }
+.sc-icon  { font-size:1.25rem; margin-bottom:5px; }
+.sc-val   { font-size:1.2rem; font-weight:900; line-height:1.1; margin-bottom:3px; }
+.sc-lbl   { font-size:.62rem; color:var(--sub); margin-bottom:4px; }
+.sc-sub   { font-size:.61rem; color:var(--dim); }
+
+/* ── Prediction row ────────────────────────────── */
+.prediction-row {
+  display:flex; gap:6px; margin-bottom:10px; flex-wrap:wrap;
+}
+.pred-chip {
+  flex:1; min-width:140px; background:var(--sur2); border:1px solid var(--brd);
+  border-radius:10px; padding:8px 10px; font-size:.65rem; color:var(--sub);
+}
+.pred-chip b { color:var(--text); font-size:.74rem; display:block; margin-top:2px; }
+.pred-chip.pace-fast b { color:var(--green); }
+.pred-chip.pace-slow b { color:var(--warn); }
+.pred-chip.pace-ok   b { color:var(--blue); }
+
+/* ── Personal progress ─────────────────────────── */
+.pers-prog-row { display:flex; justify-content:space-between; align-items:baseline; margin-bottom:8px; }
+.pers-prog-paid { font-size:1.2rem; font-weight:900; }
+.pers-prog-paid small { font-size:.62rem; font-weight:400; color:var(--dim); margin-right:2px; }
+.pers-prog-pct  { font-size:.88rem; font-weight:900; }
+
+/* ── Achievements ──────────────────────────────── */
+.ach-scroll { display:flex; gap:8px; overflow-x:auto; padding-bottom:4px; }
+.ach-scroll::-webkit-scrollbar { height:2px; }
+.ach-scroll::-webkit-scrollbar-thumb { background:rgba(255,255,255,.08); border-radius:99px; }
+.ach-badge {
+  flex:0 0 52px; height:52px; border-radius:50%;
+  display:flex; align-items:center; justify-content:center;
+  font-size:1.3rem; border:2px solid transparent;
+  transition:transform var(--t-fast); cursor:pointer; position:relative;
+}
+.ach-badge.earned { border-color:var(--c0); background:rgba(129,140,248,.12); }
+.ach-badge.locked { border-color:var(--brd); background:var(--sur); filter:grayscale(1) opacity(.4); }
+.ach-badge:hover { transform:scale(1.15); }
+.ach-tooltip {
+  display:none; position:absolute; bottom:calc(100% + 8px); left:50%; transform:translateX(-50%);
+  background:var(--bg2); border:1px solid var(--brd); border-radius:9px; padding:6px 10px;
+  font-size:.6rem; color:var(--text); white-space:nowrap; z-index:10;
+  box-shadow:0 4px 12px rgba(0,0,0,.3); font-style:normal; font-weight:700;
+  pointer-events:none;
+}
+.ach-tooltip::after {
+  content:''; position:absolute; top:100%; left:50%; transform:translateX(-50%);
+  border:5px solid transparent; border-top-color:var(--bg2);
+}
+.ach-badge:hover .ach-tooltip { display:block; }
+
+/* ── Batch mode ─────────────────────────────────── */
+.batch-bar {
+  display:none; position:fixed; bottom:68px; left:0; right:0;
+  background:var(--bg2); border-top:1px solid var(--brd);
+  padding:10px 16px; z-index:55; gap:8px; align-items:center; justify-content:center;
+}
+.batch-bar.open { display:flex; }
+.batch-bar .act-btn { font-size:.74rem; }
+.plt.batch-selected { border-color:#818cf8 !important; background:rgba(129,140,248,.15) !important; }
+
+/* ── Log grid ──────────────────────────────────── */
+.log-grid { display:grid; grid-template-columns:repeat(6,1fr); gap:4px; }
+.plt {
+  background:rgba(255,255,255,.04); border:1px solid transparent;
+  border-radius:8px; padding:5px 2px; text-align:center;
+  cursor:pointer; transition:filter var(--t-fast), transform .1s, border-color var(--t-fast);
+}
+.plt:hover  { filter:brightness(1.3); }
+.plt:active { transform:scale(.92); }
+.plt.plt-paid   { border-color:rgba(255,255,255,.1); }
+.plt.plt-missed { background:rgba(248,113,113,.07); border-color:rgba(248,113,113,.18); }
+.plt.plt-today  { border-color:#ef4444; }
+.plt-day { font-size:.57rem; color:var(--dim); margin-bottom:2px; line-height:1; }
+.plt-amt { font-size:.65rem; font-weight:700; line-height:1; }
+
+/* ── Settings screen ───────────────────────────── */
+.sec-title { font-size:.79rem; font-weight:700; color:var(--sub); margin-bottom:12px; padding-bottom:8px; border-bottom:1px solid var(--brd); }
+.settings-grid { display:grid; grid-template-columns:1fr 1fr; gap:7px; margin-bottom:7px; }
+.admin-badge-card { background:rgba(129,140,248,.07); border-color:rgba(129,140,248,.22); margin-bottom:10px; }
+.admin-badge-inner { display:flex; align-items:center; gap:12px; }
+.admin-badge-icon  { font-size:1.7rem; }
+.admin-badge-role  { font-size:.85rem; font-weight:700; color:#818cf8; }
+.admin-badge-email { font-size:.69rem; color:var(--sub); margin-top:2px; }
+
+/* ── Theme toggle ──────────────────────────────── */
+.theme-row { display:flex; align-items:center; justify-content:space-between; margin-bottom:8px; }
+.theme-row-label { font-size:.74rem; font-weight:700; color:var(--sub); }
+.theme-switch {
+  width:42px; height:24px; border-radius:99px; border:none;
+  background:var(--brd); cursor:pointer; position:relative;
+  transition:background var(--t-fast);
+}
+.theme-switch::after {
+  content:''; position:absolute; top:3px; left:3px;
+  width:18px; height:18px; border-radius:50%; background:#fff;
+  transition:transform var(--t-fast);
+}
+.theme-switch.active { background:#818cf8; }
+.theme-switch.active::after { transform:translateX(18px); }
+
+/* ── Role-based visibility ────────────────────── */
+.admin-only         { display:none !important; }
+.admin-only.visible { display:revert !important; }
+
+/* ── Confetti ──────────────────────────────────── */
+.confetti-piece {
+  position:fixed; width:8px; height:8px; z-index:600;
+  pointer-events:none; border-radius:2px;
+  animation:confettiFall 2.5s ease-out forwards;
+}
+@keyframes confettiFall {
+  0%   { opacity:1; transform:translateY(0) rotate(0deg) scale(1); }
+  100% { opacity:0; transform:translateY(100vh) rotate(720deg) scale(.3); }
+}
+</style>
+</head>
+<body>
+
+<!-- ══ TOAST ════════════════════════════════════════════════ -->
+<div id="toast-wrap"></div>
+
+<!-- ══ LOGIN ════════════════════════════════════════════════ -->
+<div id="screen-login">
+  <div class="login-box">
+    <div class="login-icon">🏦</div>
+    <div class="login-title">نظام الادخار</div>
+    <div class="login-sub">سجّل دخولك بحساب Google لحماية بياناتك<br>يُزامن لحظياً بينك وبين شريكك</div>
+    <button class="btn-google" id="btnGoogle" onclick="signInGoogle()" aria-label="تسجيل الدخول بحساب Google">
+      <svg width="20" height="20" viewBox="0 0 24 24">
+        <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
+        <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>
+        <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l3.66-2.84z"/>
+        <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/>
+      </svg>
+      تسجيل الدخول بـ Google
+    </button>
+    <div class="login-err" id="loginErr"></div>
+    <div class="login-note">يجب فتح التطبيق من الرابط المستضاف<br>لا يعمل مباشرةً من ملف محلي (file://)</div>
+  </div>
+</div>
+
+<!-- ══ LOADING ═══════════════════════════════════════════ -->
+<div id="overlay-loading">
+  <div class="spinner"></div>
+  <span id="loadingMsg">جاري التحقق من الهوية...</span>
+</div>
+
+<!-- ══ LOCKED (3rd person) ═══════════════════════════════ -->
+<div id="screen-locked">
+  <div class="locked-icon">🔒</div>
+  <div class="locked-title">التطبيق مقيّد</div>
+  <div class="locked-sub">هذا التطبيق خاص لشخصين فقط.<br>المقاعد ممتلئة — لا يمكنك الوصول.</div>
+  <button class="locked-btn" onclick="signOutUser()">تسجيل الخروج</button>
+</div>
+
+<!-- ══════════════════════════════════════════════════════
+     APP WRAPPER
+     ══════════════════════════════════════════════════════ -->
+<div id="app-wrapper" style="display:none">
+
+  <!-- ══ SCREEN: صفحتي ══════════════════════════════════ -->
+  <div id="screen-personal" class="screen-panel wrap active-screen">
+    <div class="hdr">
+      <div>
+        <div class="hdr-title" id="personalName" style="font-size:1.05rem">—</div>
+        <div class="hdr-sub">صفحتي الشخصية</div>
+      </div>
+      <div class="hdr-r">
+        <button class="ibtn" onclick="shareProgress()" aria-label="مشاركة التقدم" style="padding:5px 8px">📤</button>
+        <div class="sync-dot saving" id="syncDot" role="status" aria-live="polite"></div>
+        <div class="avatar" id="userAvatar" onclick="signOutUser()" title="تسجيل الخروج">👤</div>
+      </div>
+    </div>
+
+    <!-- Quote -->
+    <div class="card quote-card" id="quoteCard" onclick="nextQuote()">❝ <span id="quoteText">—</span></div>
+
+    <!-- Today Card -->
+    <div class="card today-card">
+      <div class="today-header">
+        <span class="today-dayinfo" id="personalTodayLabel">—</span>
+        <span class="today-badge empty" id="personalTodayBadge">—</span>
+      </div>
+      <button class="pay-btn" id="personalPayBtn" onclick="openPersonalTodaySheet()" disabled>—</button>
+    </div>
+
+    <!-- Streak + Debt -->
+    <div class="stats-row">
+      <div class="card stat-card">
+        <div class="sc-icon">🔥</div>
+        <div class="sc-val" id="streakCur">0</div>
+        <div class="sc-lbl">يوم متتالي</div>
+        <div class="sc-sub" id="streakBest">أفضل: 0</div>
+      </div>
+      <div class="card stat-card">
+        <div class="sc-icon">💸</div>
+        <div class="sc-val" id="debtAmt" style="color:var(--green)">0</div>
+        <div class="sc-lbl" style="font-size:.59rem">ل.س دين متراكم</div>
+        <div class="sc-sub" id="debtDays">لا ديون</div>
+      </div>
+    </div>
+
+    <!-- Progress -->
+    <div class="card" style="padding:14px">
+      <div class="pers-prog-row">
+        <div>
+          <div style="font-size:.67rem;color:var(--sub);margin-bottom:3px">إجماليك هذا الشهر</div>
+          <div class="pers-prog-paid" id="persProgPaid">0 <small>ل.س</small></div>
+        </div>
+        <div style="text-align:left">
+          <div style="font-size:.67rem;color:var(--dim)">من <span id="persProgTarget">—</span> ل.س</div>
+          <div class="pers-prog-pct" id="persProgPct">0%</div>
+        </div>
+      </div>
+      <div class="bar"><div class="bar-fill" id="persProgBar" style="width:0%;background:var(--c0)" role="progressbar" aria-valuenow="0"></div></div>
+    </div>
+
+    <!-- Prediction -->
+    <div class="prediction-row" id="predictionRow"></div>
+
+    <!-- Achievements -->
+    <div class="card" style="padding:10px 12px">
+      <div class="chart-lbl" style="margin-bottom:8px">🏆 الإنجازات</div>
+      <div class="ach-scroll" id="achBadges"></div>
+    </div>
+
+    <!-- Log Grid -->
+    <div class="card" style="padding:12px 10px">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+        <span class="chart-lbl" style="margin:0">📅 سجل الشهر</span>
+        <button class="ibtn" id="batchToggleBtn" onclick="toggleBatchMode()" style="font-size:.64rem">تعبئة سريعة</button>
+      </div>
+      <div class="log-grid" id="personalLogGrid"></div>
+    </div>
+  </div><!-- /screen-personal -->
+
+  <!-- ══ SCREEN: معاً ════════════════════════════════════ -->
+  <div id="screen-shared" class="screen-panel wrap">
+    <div id="conn-banner">⚠️ غير متصل — البيانات تُحفظ محلياً</div>
+    <div class="hdr">
+      <div>
+        <div class="hdr-title">📊 معاً</div>
+        <div class="hdr-sub" id="hdrSub">—</div>
+      </div>
+      <div class="hdr-r">
+        <button class="ibtn admin-only" id="archBtnH" onclick="openArchiveList()" aria-label="الأرشيف">📦</button>
+      </div>
+    </div>
+    <div class="card">
+      <div class="prog-row">
+        <div>
+          <div style="font-size:.68rem;color:var(--sub);margin-bottom:3px">الإجمالي الكلي</div>
+          <div class="prog-amt" id="grandPaid">0 <small>ل.س</small></div>
+        </div>
+        <div style="text-align:left">
+          <div class="prog-tgt">الهدف: <span id="grandTarget">—</span> ل.س</div>
+          <div class="prog-pct" id="grandPct">0%</div>
+        </div>
+      </div>
+      <div class="bar"><div class="bar-fill" id="grandBar" style="width:0%" role="progressbar" aria-valuenow="0"></div></div>
+      <div class="prog-foot">
+        <span>متبقي: <span class="red" id="grandRemain">—</span> ل.س</span>
+        <span id="grandDaysLeft" style="color:var(--dim)"></span>
+      </div>
+    </div>
+    <div class="sub-scroll" id="subCards"></div>
+    <div class="card">
+      <div class="chart-lbl">📈 التقدم الفعلي مقابل المتوقع</div>
+      <canvas id="myChart"></canvas>
+    </div>
+    <div class="card" style="padding:10px 6px">
+      <div class="tbl-wrap">
+        <table class="log-tbl">
+          <thead><tr id="logHead"></tr></thead>
+          <tbody id="logBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div><!-- /screen-shared -->
+
+  <!-- ══ SCREEN: الإدارة (admin only) ════════════════════ -->
+  <div id="screen-settings" class="screen-panel wrap">
+    <div class="hdr">
+      <div><div class="hdr-title">⚙️ الإدارة</div></div>
+      <div class="hdr-r">
+        <div class="avatar" id="adminAvatar" onclick="signOutUser()" title="تسجيل الخروج">👤</div>
+      </div>
+    </div>
+
+    <div class="card admin-badge-card">
+      <div class="admin-badge-inner">
+        <div class="admin-badge-icon">🛡️</div>
+        <div>
+          <div class="admin-badge-role">المدير — صلاحيات كاملة</div>
+          <div class="admin-badge-email" id="adminEmailDisplay">—</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="sec-title">🎨 المظهر</div>
+      <div class="theme-row">
+        <span class="theme-row-label">الوضع الفاتح</span>
+        <button class="theme-switch" id="themeSwitch" onclick="toggleTheme()" aria-label="تبديل المظهر"></button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="sec-title">📅 إعدادات الدورة</div>
+      <label class="modal-label">تاريخ بداية الدورة</label>
+      <input class="modal-inp" id="settingsDateInp" type="date" style="margin-bottom:8px" maxlength="10">
+      <div class="warn-box" id="settingsDateLock" style="display:none">🔒 لا يمكن تغيير التاريخ بعد إدخال بيانات.</div>
+      <button class="act-btn" id="settingsSaveDateBtn" onclick="saveSettingsDate()" style="width:100%;text-align:center">💾 حفظ التاريخ</button>
+    </div>
+
+    <div class="card">
+      <div class="sec-title">🗂️ إدارة البيانات</div>
+      <div class="settings-grid">
+        <button class="act-btn" style="text-align:center" onclick="openArchiveConfirm()">📦 أرشفة الشهر</button>
+        <button class="act-btn" style="text-align:center" onclick="openArchiveList()">📋 الأرشيف</button>
+        <button class="act-btn" style="text-align:center" onclick="exportJSON()">⬇️ تصدير</button>
+        <button class="act-btn" style="text-align:center" onclick="triggerImport()">⬆️ استيراد</button>
+      </div>
+      <button class="act-btn danger" style="width:100%;text-align:center;margin-top:2px" onclick="openModal('modalClear')">🗑️ مسح بيانات الشهر الحالي</button>
+    </div>
+
+    <div class="card">
+      <div class="sec-title">👥 معلومات المستخدمين</div>
+      <div id="settingsUsersInfo" style="font-size:.74rem;color:var(--sub);line-height:1.9"></div>
+    </div>
+
+    <input type="file" id="importFile" accept=".json" style="display:none" onchange="importJSON(event)">
+  </div><!-- /screen-settings -->
+
+  <!-- ══ BOTTOM NAV ════════════════════════════════════════ -->
+  <nav id="bottom-nav">
+    <button class="nav-btn active" data-screen="personal" onclick="showAppScreen('personal')" aria-label="صفحتي">
+      <span class="nav-icon">👤</span>
+      <span class="nav-label">صفحتي</span>
+    </button>
+    <button class="nav-btn" data-screen="shared" onclick="showAppScreen('shared')" aria-label="معاً">
+      <span class="nav-icon">📊</span>
+      <span class="nav-label">معاً</span>
+    </button>
+    <button class="nav-btn admin-only" data-screen="settings" onclick="showAppScreen('settings')" aria-label="الإدارة">
+      <span class="nav-icon">⚙️</span>
+      <span class="nav-label">الإدارة</span>
+    </button>
+  </nav>
+
+</div><!-- /app-wrapper -->
+
+<!-- ══ BATCH BAR ══════════════════════════════════════════ -->
+<div class="batch-bar" id="batchBar">
+  <span style="font-size:.72rem;color:var(--sub);font-weight:700" id="batchCount">0 محدد</span>
+  <button class="act-btn accent" onclick="batchPaySelected()">✓ تسجيل المحدد</button>
+  <button class="act-btn" onclick="toggleBatchMode()">إلغاء</button>
+</div>
+
+<!-- ══ MODALS ════════════════════════════════════════════ -->
+<div class="modal-ov" id="modalArchList" onclick="if(event.target===this)closeModal('modalArchList')" role="dialog" aria-modal="true">
+  <div class="modal-box">
+    <div class="modal-title" style="margin-bottom:13px">📦 الأرشيف</div>
+    <div id="archListContent"></div>
+    <button class="wide-btn btn-cancel" onclick="closeModal('modalArchList')" style="margin-top:8px">إغلاق</button>
+  </div>
+</div>
+
+<div class="modal-ov" id="modalArchView" onclick="if(event.target===this){closeModal('modalArchView');openArchiveList()}" role="dialog" aria-modal="true">
+  <div class="modal-box">
+    <div class="modal-title" id="archViewTitle"></div>
+    <div class="modal-text" id="archViewMeta"></div>
+    <div id="archViewContent"></div>
+    <div class="modal-btns" style="margin-top:12px">
+      <button class="btn-cancel" onclick="closeModal('modalArchView');openArchiveList()">← رجوع</button>
+      <button class="btn-ok" id="archRestoreBtn">استعادة ↩</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-ov" id="modalReport" onclick="if(event.target===this)closeModal('modalReport')" role="dialog" aria-modal="true">
+  <div class="modal-box">
+    <div class="modal-title" id="reportTitle">📊 تقرير الدورة</div>
+    <div class="modal-text" id="reportSubtitle"></div>
+    <div class="report-grid" id="reportGrandStats"></div>
+    <div id="reportPersons"></div>
+    <div style="font-size:.74rem;font-weight:700;color:var(--sub);margin-bottom:8px">الأداء الأسبوعي</div>
+    <div class="report-week-grid" id="reportWeeks"></div>
+    <div class="modal-btns" style="margin-top:16px">
+      <button class="btn-cancel" onclick="closeModal('modalReport')">إغلاق</button>
+      <button class="btn-ok" onclick="closeModal('modalReport');openArchiveConfirmStep2()">متابعة الأرشفة ←</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-ov" id="modalArchiveConfirm" onclick="if(event.target===this)closeModal('modalArchiveConfirm')" role="dialog" aria-modal="true">
+  <div class="modal-box">
+    <div class="modal-title">📦 أرشفة الشهر الحالي</div>
+    <div class="modal-text">ستُحفظ نسخة كاملة في الأرشيف ثم يبدأ شهر جديد نظيف.</div>
+    <label class="modal-label">اسم هذه الدورة</label>
+    <input class="modal-inp" id="archLabelInp" placeholder="مثال: مارس 2026" maxlength="50">
+    <div class="warn-box">⚠️ تأكد من صحة البيانات قبل المتابعة.</div>
+    <div class="modal-btns">
+      <button class="btn-cancel" onclick="closeModal('modalArchiveConfirm')">إلغاء</button>
+      <button class="btn-ok" onclick="confirmArchive()">أرشفة الآن</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-ov" id="modalClear" onclick="if(event.target===this)closeModal('modalClear')" role="dialog" aria-modal="true">
+  <div class="modal-box">
+    <div class="modal-title">🗑️ مسح البيانات</div>
+    <div class="modal-text">سيُمسح سجل الشهر الحالي فقط. الأرشيف لن يتأثر.</div>
+    <div class="modal-btns">
+      <button class="btn-cancel" onclick="closeModal('modalClear')">إلغاء</button>
+      <button class="btn-danger" onclick="confirmClear()">مسح نهائي</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-ov" id="modalImportErr" onclick="if(event.target===this)closeModal('modalImportErr')" role="dialog" aria-modal="true">
+  <div class="modal-box">
+    <div class="modal-title">⚠️ خطأ في الاستيراد</div>
+    <div class="modal-text" id="importErrText"></div>
+    <div class="modal-btns">
+      <button class="btn-cancel" onclick="closeModal('modalImportErr')">إغلاق</button>
+    </div>
+  </div>
+</div>
+
+<!-- ══ BOTTOM SHEET ═══════════════════════════════════════ -->
+<div class="sheet-ov" id="sheet" onclick="if(event.target===this)closeSheet()" role="dialog" aria-modal="true">
+  <div class="sheet-box" id="sheetBox">
+    <div class="sheet-drag"></div>
+    <div class="sheet-title" id="sheetTitle"></div>
+    <div class="sheet-hint"  id="sheetHint"></div>
+    <button class="sheet-def" id="sheetDefBtn" onclick="confirmDefault()"></button>
+    <div class="sheet-div">أو أدخل مبلغاً مختلفاً</div>
+    <div class="sheet-inp-row">
+      <input class="sheet-inp" id="sheetInp" type="text" inputmode="numeric" placeholder="0 ل.س" maxlength="8">
+      <button class="sheet-save" onclick="confirmCustom()">حفظ</button>
+    </div>
+    <button class="sheet-clear" id="sheetClearBtn" onclick="clearDay()">✗ مسح الدفع</button>
+  </div>
+</div>
+
+<!-- ══════════════════════════════════════════════════════════
+     FIREBASE v10 MODULAR SDK
+     ══════════════════════════════════════════════════════════ -->
+<script type="module">
+
+import { initializeApp }
+  from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+import { getFirestore, doc, setDoc, onSnapshot, enableIndexedDbPersistence }
+  from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged }
+  from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
+
+// ══════════════════════════════════════════════════════════
+//  ① CONFIG
+// ══════════════════════════════════════════════════════════
+const firebaseConfig = {
+  apiKey:            "AIzaSyDGqsDZhZrY1gBSTTFxWxXqgs65LhPu9_w",
+  authDomain:        "adkar-3f804.firebaseapp.com",
+  databaseURL:       "https://adkar-3f804-default-rtdb.firebaseio.com",
+  projectId:         "adkar-3f804",
+  storageBucket:     "adkar-3f804.firebasestorage.app",
+  messagingSenderId: "701602137513",
+  appId:             "1:701602137513:web:be08a53c49f7f2f6b630b8",
+  measurementId:     "G-PBVTRYBH7L"
+};
+
+const fbApp = initializeApp(firebaseConfig);
+const db    = getFirestore(fbApp);
+const auth  = getAuth(fbApp);
+
+try { await enableIndexedDbPersistence(db); } catch(e) {}
+
+const CONFIG_REF = doc(db, 'settings', 'config');
+const STATE_REF  = doc(db, 'savings',  'global_state');
+
+// ══════════════════════════════════════════════════════════
+//  CONSTANTS
+// ══════════════════════════════════════════════════════════
+const DFLT_AMT  = 10000;
+const CYCLE_LEN = 30;
+const MAX_INPUT = 100000;
+const COLORS    = ['#818cf8','#fbbf24','#34d399','#f472b6','#60a5fa','#a78bfa'];
+const LS_KEY    = 'sav_mirror_v5';
+
+const lsSave = s => { try { localStorage.setItem(LS_KEY, JSON.stringify(s)); } catch(e){} };
+const lsLoad = () => { try { const r = localStorage.getItem(LS_KEY); return r ? JSON.parse(r) : null; } catch(e){ return null; } };
+
+// ══════════════════════════════════════════════════════════
+//  MOTIVATIONAL QUOTES
+// ══════════════════════════════════════════════════════════
+const QUOTES = [
+  'الادخار اليوم يبني الغد',
+  'كل ليرة تدخرها هي خطوة نحو حريتك',
+  'لا تنتظر الغنى، ابدأ بالادخار',
+  'الصبر على الادخار أيسر من الصبر على الحاجة',
+  'من ادخر اليوم أمن غداً',
+  'النظام في المال كالنظام في الحياة',
+  'لا تحتقر المعروف ولو قليلاً',
+  'الاقتصاد نصف الرزق',
+  'خير المال ما حفظك لا ما أهلكك',
+  'ادخر اليوم لترتاح غداً',
+  'القناعة كنز لا يفنى',
+  'لا يكبر المال بالتبذير بل بالتدبير',
+  'كل يوم فرصة جديدة للتوفير',
+  'استثمر في مستقبلك بالادخار',
+  'المال المدّخر مال محروس',
+];
+let quoteIdx = Math.floor(Math.random() * QUOTES.length);
+
+function nextQuote() {
+  quoteIdx = (quoteIdx + 1) % QUOTES.length;
+  const el = document.getElementById('quoteText');
+  if (el) el.textContent = QUOTES[quoteIdx];
+}
+
+// ══════════════════════════════════════════════════════════
+//  ACHIEVEMENTS
+// ══════════════════════════════════════════════════════════
+const ACHIEVEMENTS = [
+  { id:'first_pay',  icon:'🌟', name:'الخطوة الأولى',   desc:'أول دفعة مسجلة' },
+  { id:'streak_7',   icon:'🔥', name:'أسبوع متواصل',   desc:'7 أيام متتالية' },
+  { id:'streak_14',  icon:'⚡', name:'نصف الطريق',     desc:'14 يوم متتالي' },
+  { id:'streak_30',  icon:'👑', name:'الإمبراطور',     desc:'30 يوم متتالي!' },
+  { id:'half_goal',  icon:'🎯', name:'نصف الهدف',      desc:'وصلت 50% من هدفك' },
+  { id:'full_goal',  icon:'🏆', name:'الإنجاز العظيم',  desc:'حققت هدفك!' },
+  { id:'no_debt',    icon:'✨', name:'بلا ديون',       desc:'لا ديون متراكمة' },
+  { id:'extra_pay',  icon:'💎', name:'سخي',           desc:'دفعت أكثر من المطلوب' },
+];
+
+function checkAchievement(id, sub, si) {
+  const paid = subPaid(sub);
+  const { best } = calcStreak(si);
+  const { debt } = calcDebt(si);
+  switch(id) {
+    case 'first_pay':  return sub.log.some(v=>v>0);
+    case 'streak_7':   return best >= 7;
+    case 'streak_14':  return best >= 14;
+    case 'streak_30':  return best >= 30;
+    case 'half_goal':  return paid >= sub.target / 2;
+    case 'full_goal':  return paid >= sub.target;
+    case 'no_debt':    return debt === 0 && sub.log.some(v=>v>0);
+    case 'extra_pay':  return sub.log.some(v=>v>DFLT_AMT);
+  }
+  return false;
+}
+
+// ══════════════════════════════════════════════════════════
+//  TOAST SYSTEM
+// ══════════════════════════════════════════════════════════
+function toast(msg, type='info', duration=3000) {
+  const wrap = document.getElementById('toast-wrap');
+  const el = document.createElement('div');
+  el.className = `toast toast-${type}`;
+  el.textContent = msg;
+  wrap.appendChild(el);
+  setTimeout(() => { el.classList.add('out'); setTimeout(()=>el.remove(), 300); }, duration);
+}
+
+// ══════════════════════════════════════════════════════════
+//  CONFETTI
+// ══════════════════════════════════════════════════════════
+function fireConfetti() {
+  const colors = ['#818cf8','#fbbf24','#34d399','#f472b6','#60a5fa','#ef4444'];
+  for (let i = 0; i < 50; i++) {
+    const el = document.createElement('div');
+    el.className = 'confetti-piece';
+    el.style.left = Math.random() * 100 + 'vw';
+    el.style.top = '-10px';
+    el.style.background = colors[Math.floor(Math.random()*colors.length)];
+    el.style.animationDelay = Math.random() * .6 + 's';
+    el.style.animationDuration = (2 + Math.random()*1.5) + 's';
+    document.body.appendChild(el);
+    setTimeout(()=>el.remove(), 4000);
+  }
+}
+
+// ══════════════════════════════════════════════════════════
+//  NUMBER ANIMATION
+// ══════════════════════════════════════════════════════════
+function animateValue(el, end, duration=400) {
+  if (!el) return;
+  const start = parseInt(el.textContent.replace(/[^\d-]/g,'')) || 0;
+  if (start === end) return;
+  const range = end - start;
+  const startTime = performance.now();
+  function step(ts) {
+    const progress = Math.min((ts - startTime) / duration, 1);
+    const eased = 1 - Math.pow(1 - progress, 3);
+    el.textContent = fmt(Math.round(start + range * eased));
+    if (progress < 1) requestAnimationFrame(step);
+  }
+  requestAnimationFrame(step);
+}
+
+// ══════════════════════════════════════════════════════════
+//  APP STATE
+// ══════════════════════════════════════════════════════════
+let S              = null;
+let CONFIG         = null;
+let currentUser    = null;
+let myRole         = null;
+let mySubIndex     = -1;
+let unsubState     = null;
+let unsubConfig    = null;
+let chartBuilt     = false;
+let _tableSubCount = -1;
+let _d = -1, _i = -1;
+let currentScreen  = 'personal';
+let batchMode      = false;
+let batchSelection = new Set();
+let _pendingWrites = 0;
+let _saveTimer     = null;
+let _prevGoalMet   = {};
+
+// ══════════════════════════════════════════════════════════
+//  HELPERS
+// ══════════════════════════════════════════════════════════
+const clr     = i => COLORS[i % COLORS.length];
+const fmt     = n => new Intl.NumberFormat('ar').format(Math.round(n));
+const subPaid = s => (s.log || []).reduce((a, b) => a + b, 0);
+const grandT  = () => (S.subs || []).reduce((a, s) => a + s.target, 0);
+const grandP  = () => (S.subs || []).reduce((a, s) => a + subPaid(s), 0);
+const hasData = () => (S.subs || []).some(s => (s.log || []).some(v => v > 0));
+
+const rgba = (hex, a) => {
+  const r = parseInt(hex.slice(1,3),16), g = parseInt(hex.slice(3,5),16), b = parseInt(hex.slice(5,7),16);
+  return `rgba(${r},${g},${b},${a})`;
+};
+
+function dayDate(i) {
+  if (!S?.startDate) return new Date();
+  const d = new Date(S.startDate + 'T00:00:00');
+  d.setDate(d.getDate() + i);
+  return d;
+}
+function dayLabel(i) {
+  const d = dayDate(i);
+  return `${d.getDate()}/${d.getMonth()+1}`;
+}
+function todayIndex() {
+  if (!S?.startDate) return -1;
+  const start = new Date(S.startDate + 'T00:00:00');
+  start.setHours(0,0,0,0);
+  const now = new Date(); now.setHours(0,0,0,0);
+  const diff = Math.round((now - start) / 86400000);
+  return (diff >= 0 && diff < CYCLE_LEN) ? diff : -1;
+}
+
+function normalizeState(raw) {
+  const today = new Date().toISOString().slice(0,10);
+  const s = {
+    startDate: raw?.startDate || today,
+    archive:   Array.isArray(raw?.archive) ? raw.archive : [],
+    subs: Array.isArray(raw?.subs) && raw.subs.length ? raw.subs : [
+      { name:'الشخص الأول',  target:300000, log:Array(CYCLE_LEN).fill(0) },
+      { name:'الشخص الثاني', target:300000, log:Array(CYCLE_LEN).fill(0) }
+    ]
+  };
+  s.subs = s.subs.map(sub => ({
+    name:   (typeof sub.name==='string' ? sub.name : 'مشترك').slice(0,30),
+    target: Math.max(Math.abs(Number(sub.target)||300000), 1000),
+    log:    Array.isArray(sub.log)
+      ? sub.log.slice(0,CYCLE_LEN).map(v => Math.max(0,Math.min(MAX_INPUT,Math.abs(parseInt(v)||0))))
+      : Array(CYCLE_LEN).fill(0)
+  }));
+  s.subs.forEach(sub => { while(sub.log.length < CYCLE_LEN) sub.log.push(0); });
+  return s;
+}
+
+const deepClone = o => JSON.parse(JSON.stringify(o));
+
+// ══════════════════════════════════════════════════════════
+//  STREAK
+// ══════════════════════════════════════════════════════════
+function calcStreak(si) {
+  if (!S || si < 0 || si >= S.subs.length) return { current:0, best:0 };
+  const log = S.subs[si].log;
+  const ti  = todayIndex();
+  let current = 0;
+  const startFrom = (ti >= 0 && (log[ti]||0) > 0) ? ti : (ti > 0 ? ti-1 : -1);
+  for (let d = startFrom; d >= 0; d--) {
+    if ((log[d]||0) > 0) current++;
+    else break;
+  }
+  let best = 0, tmp = 0;
+  for (let d = 0; d < CYCLE_LEN; d++) {
+    if ((log[d]||0) > 0) { tmp++; if (tmp > best) best = tmp; }
+    else tmp = 0;
+  }
+  return { current, best };
+}
+
+// ══════════════════════════════════════════════════════════
+//  DEBT
+// ══════════════════════════════════════════════════════════
+function calcDebt(si) {
+  if (!S || si < 0 || si >= S.subs.length) return { debt:0, missedDays:0 };
+  const sub = S.subs[si];
+  const ti  = todayIndex();
+  if (ti <= 0) return { debt:0, missedDays:0 };
+  const dailyGoal = Math.round(sub.target / CYCLE_LEN);
+  let debt = 0, missedDays = 0;
+  for (let d = 0; d < ti; d++) {
+    if ((sub.log[d]||0) === 0) { debt += dailyGoal; missedDays++; }
+  }
+  return { debt, missedDays };
+}
+
+// ══════════════════════════════════════════════════════════
+//  TWO-USER LOCK
+// ══════════════════════════════════════════════════════════
+function initUserAccess(user) {
+  currentUser = user;
+  setLoadingMsg('جاري التحقق من الصلاحيات...');
+
+  unsubConfig = onSnapshot(CONFIG_REF, async snap => {
+    try {
+      if (!snap.exists()) {
+        await setDoc(CONFIG_REF, {
+          allowedUids: [user.uid], adminUid: user.uid,
+          locked: false, uidToIndex: { [user.uid]: 0 }
+        });
+        return;
+      }
+      const cfg = snap.data();
+      CONFIG    = cfg;
+
+      // Owner bypass
+      const OWNER_EMAIL = 'alnoweakness@gmail.com';
+      if (user.email === OWNER_EMAIL && !cfg.allowedUids.includes(user.uid)) {
+        await setDoc(CONFIG_REF, {
+          allowedUids: [user.uid], adminUid: user.uid,
+          locked: false, uidToIndex: { [user.uid]: 0 }
+        });
+        return;
+      }
+
+      if (cfg.allowedUids.includes(user.uid)) {
+        myRole     = cfg.adminUid === user.uid ? 'admin' : 'member';
+        mySubIndex = cfg.uidToIndex?.[user.uid] ?? 0;
+        updateRoleUI();
+        if (!unsubState) {
+          if (!chartBuilt) { buildChart(); chartBuilt = true; }
+          startListening();
+        } else {
+          renderAll();
+          renderAdminSettings();
+        }
+      } else if (!cfg.locked && cfg.allowedUids.length < 2) {
+        await setDoc(CONFIG_REF, {
+          ...cfg,
+          allowedUids: [...cfg.allowedUids, user.uid],
+          locked: true,
+          uidToIndex: { ...cfg.uidToIndex, [user.uid]: 1 }
+        });
+      } else {
+        showScreen('locked');
+      }
+    } catch(err) {
+      console.error('Config error:', err);
+      showScreen('locked');
+    }
+  }, err => { console.error('Config listener error:', err); showScreen('locked'); });
+}
+
+// ══════════════════════════════════════════════════════════
+//  FIRESTORE DATA LISTENER
+// ══════════════════════════════════════════════════════════
+function startListening() {
+  const cached = lsLoad();
+  if (cached) {
+    S = normalizeState(cached);
+    _tableSubCount = -1;
+    renderAll();
+    hideLoading();
+    setSyncStatus('saving');
+  }
+
+  unsubState = onSnapshot(STATE_REF, snap => {
+    try {
+      S = normalizeState(snap.exists() ? snap.data() : {});
+      lsSave(S);
+      _tableSubCount = -1;
+      renderAll();
+      hideLoading();
+      setSyncStatus('synced');
+    } catch(err) {
+      console.error('Snapshot error:', err);
+      showError('خطأ في البيانات: ' + err.message);
+    }
+  }, err => {
+    console.error('Firestore error:', err);
+    setSyncStatus('offline');
+    showError('تعذّر الاتصال: ' + err.message);
+    if (!S) hideLoading();
+  });
+}
+
+// Debounced save — immediate localStorage + UI, delayed Firestore
+async function save() {
+  if (!S) return;
+  lsSave(S);
+  setSyncStatus('saving');
+  _pendingWrites++;
+  if (_saveTimer) clearTimeout(_saveTimer);
+  _saveTimer = setTimeout(async () => {
+    try {
+      await setDoc(STATE_REF, deepClone(S));
+      _pendingWrites = 0;
+      setSyncStatus('synced');
+    } catch(err) {
+      console.error('setDoc error:', err);
+      setSyncStatus('offline');
+      showError('فشل الحفظ — محفوظ محلياً');
+    }
+  }, 500);
+}
+
+// ══════════════════════════════════════════════════════════
+//  RENDER
+// ══════════════════════════════════════════════════════════
+function renderAll() {
+  if (!S) return;
+  render();
+  if (mySubIndex >= 0) renderPersonalPage();
+  if (currentScreen === 'settings') renderAdminSettings();
+  const ab = document.getElementById('archBtnH');
+  if (ab) ab.style.display = (S.archive?.length && myRole==='admin') ? '' : 'none';
+}
+
+function render() {
+  if (!S) return;
+  renderGrand();
+  renderSubCards();
+  renderTableIfNeeded();
+  updateAllCells();
+  highlightToday();
+  renderChart();
+}
+
+function renderGrand() {
+  const gt = grandT(), gp = grandP();
+  const pct = gt > 0 ? Math.min(gp/gt*100,100) : 0;
+  const doneDays = Array.from({length:CYCLE_LEN},(_,i)=>S.subs.every(s=>(s.log[i]||0)>0)).filter(Boolean).length;
+  document.getElementById('grandPaid').innerHTML     = `${fmt(gp)} <small>ل.س</small>`;
+  document.getElementById('grandTarget').textContent = fmt(gt);
+  document.getElementById('grandPct').textContent    = pct.toFixed(1)+'%';
+  document.getElementById('grandBar').style.width    = pct+'%';
+  document.getElementById('grandRemain').textContent = fmt(Math.max(gt-gp,0));
+  document.getElementById('grandDaysLeft').textContent = `${CYCLE_LEN-doneDays} يوماً متبقٍ`;
+  document.getElementById('hdrSub').textContent =
+    S.startDate ? `${dayLabel(0)} ← ${dayLabel(CYCLE_LEN-1)}` : '—';
+}
+
+function renderSubCards() {
+  const wrap = document.getElementById('subCards');
+  wrap.innerHTML = '';
+  S.subs.forEach((sub,i) => {
+    const paid  = subPaid(sub);
+    const pct   = Math.min(paid/sub.target*100,100);
+    const pDays = sub.log.filter(v=>v>0).length;
+    const miss  = CYCLE_LEN - pDays;
+    const c     = clr(i);
+    const isAdmin = myRole === 'admin';
+
+    // Check for goal completion → confetti
+    const prevMet = _prevGoalMet[i];
+    const nowMet  = paid >= sub.target;
+    if (nowMet && !prevMet) fireConfetti();
+    _prevGoalMet[i] = nowMet;
+
+    const card = document.createElement('div');
+    card.className = 'sub-card';
+    card.style.borderTopColor = c;
+    card.innerHTML = `
+      <div class="sub-name-row">
+        <div class="sub-name${isAdmin?'':' readonly'}" style="color:${c}" id="sn${i}"
+             ${isAdmin?`onclick="editName(${i})"`:''}>
+          <span id="snT${i}">${sub.name}</span>
+          ${isAdmin?`<span style="opacity:.3;font-size:.58rem">✏️</span>`:''}
+        </div>
+        ${isAdmin&&S.subs.length>1?`<button class="sub-del" onclick="delUser(${i})" title="حذف" aria-label="حذف المشترك">✕</button>`:''}
+      </div>
+      <div class="sub-amount" style="color:${c}">${fmt(paid)}</div>
+      <div class="sub-of">من ${fmt(sub.target)} ل.س</div>
+      ${isAdmin
+        ? `<input class="sub-target-inp" value="${fmt(sub.target)}" style="border-color:${rgba(c,.22)}"
+             onblur="saveTarget(${i},this.value)" onkeydown="if(event.key==='Enter')this.blur()" maxlength="8">`
+        : `<div style="font-size:.66rem;color:var(--dim);margin-bottom:7px">هدف: ${fmt(sub.target)} ل.س</div>`
+      }
+      <div class="sub-bar"><div class="sub-bar-fill" style="width:${pct}%;background:${c}"></div></div>
+      <div class="chips">
+        <span class="chip chip-n">${pct.toFixed(0)}%</span>
+        <span class="chip chip-ok">✓ ${pDays}</span>
+        ${miss>0?`<span class="chip chip-bad">✗ ${miss}</span>`:''}
+      </div>`;
+    wrap.appendChild(card);
+  });
+}
+
+function saveTarget(i, raw) {
+  if (myRole !== 'admin') return;
+  const v = Math.max(Math.abs(parseInt(raw.replace(/\D/g,''))||S.subs[i].target),1000);
+  S.subs[i].target = v; save();
+}
+
+function editName(i) {
+  if (myRole !== 'admin') return;
+  const wrap = document.getElementById(`sn${i}`);
+  const c    = clr(i);
+  wrap.onclick = null;
+  const inp  = document.createElement('input');
+  inp.className = 'sub-name-inp';
+  inp.style.color = inp.style.borderBottomColor = c;
+  inp.value = S.subs[i].name;
+  inp.maxLength = 30;
+  wrap.innerHTML = ''; wrap.appendChild(inp);
+  inp.focus(); inp.select();
+  const done = () => { S.subs[i].name = inp.value.trim().slice(0,30) || S.subs[i].name; save(); render(); };
+  inp.addEventListener('blur', done);
+  inp.addEventListener('keydown', e => { if(e.key==='Enter') inp.blur(); });
+}
+
+// ══════════════════════════════════════════════════════════
+//  PERSONAL PAGE RENDER
+// ══════════════════════════════════════════════════════════
+function renderPersonalPage() {
+  if (!S || mySubIndex < 0) return;
+  const sub   = S.subs[mySubIndex];
+  const c     = clr(mySubIndex);
+  const ti    = todayIndex();
+  const paid  = subPaid(sub);
+  const pct   = Math.min(paid/sub.target*100,100);
+  const { current:sc, best:sb } = calcStreak(mySubIndex);
+  const { debt, missedDays }    = calcDebt(mySubIndex);
+
+  // Header name
+  const nameEl = document.getElementById('personalName');
+  if (nameEl) { nameEl.textContent = sub.name; nameEl.style.color = c; }
+
+  // Quote
+  const qEl = document.getElementById('quoteText');
+  if (qEl) qEl.textContent = QUOTES[quoteIdx];
+
+  // Today card
+  const labelEl = document.getElementById('personalTodayLabel');
+  const badgeEl = document.getElementById('personalTodayBadge');
+  const payBtn  = document.getElementById('personalPayBtn');
+  if (ti >= 0) {
+    const todayAmt = sub.log[ti]||0;
+    if (labelEl) labelEl.textContent = `اليوم ${ti+1}  •  ${dayLabel(ti)}`;
+    if (badgeEl) {
+      badgeEl.textContent = todayAmt>0 ? '✓ دفعت' : '✗ لم تدفع';
+      badgeEl.className   = 'today-badge ' + (todayAmt>0 ? 'paid' : 'unpaid');
+    }
+    if (payBtn) {
+      payBtn.disabled   = false;
+      payBtn.textContent = todayAmt>0 ? `✏️ تعديل اليوم  (${fmt(todayAmt)} ل.س)` : '💰 إضافة مبلغ اليوم';
+      payBtn.className   = 'pay-btn' + (todayAmt>0 ? ' is-paid' : '');
+    }
+  } else {
+    if (labelEl) labelEl.textContent = 'خارج نطاق الدورة';
+    if (badgeEl) { badgeEl.textContent='—'; badgeEl.className='today-badge empty'; }
+    if (payBtn)  { payBtn.textContent='الدورة غير نشطة'; payBtn.disabled=true; payBtn.className='pay-btn'; }
+  }
+
+  // Streak (animated)
+  const scEl = document.getElementById('streakCur');
+  const sbEl = document.getElementById('streakBest');
+  if (scEl) animateValue(scEl, sc);
+  if (sbEl) sbEl.textContent = `أفضل: ${sb}`;
+
+  // Debt
+  const dAmtEl  = document.getElementById('debtAmt');
+  const dDaysEl = document.getElementById('debtDays');
+  if (dAmtEl) {
+    dAmtEl.textContent = fmt(debt);
+    dAmtEl.style.color = debt===0 ? 'var(--green)'
+      : debt > sub.target*0.15 ? 'var(--red)' : 'var(--warn)';
+  }
+  if (dDaysEl) dDaysEl.textContent = missedDays>0 ? `${missedDays} يوم فائت` : 'لا ديون';
+
+  // Progress bar
+  const ppEl = document.getElementById('persProgPaid');
+  const pcEl = document.getElementById('persProgPct');
+  const pbEl = document.getElementById('persProgBar');
+  const ptEl = document.getElementById('persProgTarget');
+  if (ppEl) ppEl.innerHTML   = `${fmt(paid)} <small>ل.س</small>`;
+  if (pcEl) pcEl.textContent = pct.toFixed(1)+'%';
+  if (pbEl) { pbEl.style.width=pct+'%'; pbEl.style.background=c; pbEl.setAttribute('aria-valuenow', Math.round(pct)); }
+  if (ptEl) ptEl.textContent = fmt(sub.target);
+
+  // Prediction
+  renderPrediction(sub, ti, paid);
+
+  // Achievements
+  renderAchievements(mySubIndex);
+
+  // Log grid
+  renderPersonalLogGrid(sub, c, ti);
+}
+
+function renderPrediction(sub, ti, paid) {
+  const row = document.getElementById('predictionRow');
+  if (!row) return;
+  const paidDays = sub.log.filter(v=>v>0).length;
+  const dailyAvg = paidDays > 0 ? Math.round(paid / paidDays) : 0;
+  const remaining = Math.max(sub.target - paid, 0);
+  const daysNeeded = dailyAvg > 0 ? Math.ceil(remaining / dailyAvg) : '—';
+  const dailyGoal = Math.round(sub.target / CYCLE_LEN);
+  const pace = dailyAvg > dailyGoal * 1.1 ? 'fast' : dailyAvg >= dailyGoal * 0.9 ? 'ok' : 'slow';
+  const paceLabel = {fast:'أسرع من المطلوب', ok:'على المسار', slow:'أبطأ من المطلوب'}[pace];
+
+  row.innerHTML = `
+    <div class="pred-chip">
+      <span>📊 المعدل اليومي</span>
+      <b>${dailyAvg>0?fmt(dailyAvg)+' ل.س':'—'}</b>
+    </div>
+    <div class="pred-chip pace-${pace}">
+      <span>🚀 الوتيرة</span>
+      <b>${paceLabel}</b>
+    </div>
+    <div class="pred-chip">
+      <span>📅 أيام متوقعة للإنجاز</span>
+      <b>${daysNeeded}</b>
+    </div>`;
+}
+
+function renderAchievements(si) {
+  const wrap = document.getElementById('achBadges');
+  if (!wrap || !S) return;
+  wrap.innerHTML = '';
+  ACHIEVEMENTS.forEach(ach => {
+    const earned = checkAchievement(ach.id, S.subs[si], si);
+    const badge = document.createElement('div');
+    badge.className = `ach-badge ${earned?'earned':'locked'}`;
+    badge.innerHTML = `${ach.icon}<div class="ach-tooltip">${ach.name}<br><span style="color:var(--sub);font-weight:400">${ach.desc}</span></div>`;
+    wrap.appendChild(badge);
+  });
+}
+
+function renderPersonalLogGrid(sub, c, ti) {
+  const grid = document.getElementById('personalLogGrid');
+  if (!grid) return;
+  grid.innerHTML = '';
+  const frag = document.createDocumentFragment();
+
+  for (let d = 0; d < CYCLE_LEN; d++) {
+    const v       = sub.log[d]||0;
+    const isToday = d === ti;
+    const isPast  = ti >= 0 && d < ti;
+    const missed  = isPast && v === 0;
+
+    const tile = document.createElement('div');
+    tile.className = 'plt'
+      + (v>0     ? ' plt-paid'   : '')
+      + (missed  ? ' plt-missed' : '')
+      + (isToday ? ' plt-today'  : '')
+      + (batchSelection.has(d) ? ' batch-selected' : '');
+
+    const amtText = v>0
+      ? (v>=10000 ? `${Math.round(v/1000)}k` : fmt(v))
+      : (missed ? '✗' : (isToday ? '○' : '—'));
+    const amtColor = v>0 ? c : (missed?'var(--red)':(isToday?'var(--today-acc)':'var(--dim)'));
+
+    tile.innerHTML = `
+      <div class="plt-day">${d+1}</div>
+      <div class="plt-amt" style="color:${amtColor}">${amtText}</div>`;
+
+    if (batchMode) {
+      tile.addEventListener('click', () => toggleBatchDay(d));
+    } else {
+      tile.addEventListener('click', () => openSheet(d, mySubIndex));
+    }
+    frag.appendChild(tile);
+  }
+  grid.appendChild(frag);
+}
+
+// ══════════════════════════════════════════════════════════
+//  BATCH MODE
+// ══════════════════════════════════════════════════════════
+function toggleBatchMode() {
+  batchMode = !batchMode;
+  batchSelection.clear();
+  document.getElementById('batchBar').classList.toggle('open', batchMode);
+  document.getElementById('batchToggleBtn').textContent = batchMode ? 'إلغاء التعبئة' : 'تعبئة سريعة';
+  if (mySubIndex >= 0) renderPersonalPage();
+}
+
+function toggleBatchDay(d) {
+  if (batchSelection.has(d)) batchSelection.delete(d);
+  else batchSelection.add(d);
+  document.getElementById('batchCount').textContent = batchSelection.size + ' محدد';
+  if (mySubIndex >= 0) renderPersonalPage();
+}
+
+function batchPaySelected() {
+  if (mySubIndex < 0 || !batchSelection.size) return;
+  let count = 0;
+  batchSelection.forEach(d => {
+    if (d >= 0 && d < CYCLE_LEN) {
+      S.subs[mySubIndex].log[d] = DFLT_AMT;
+      count++;
+    }
+  });
+  batchSelection.clear();
+  save();
+  toast(`تم تسجيل ${count} يوم`, 'ok');
+  toggleBatchMode();
+  renderPersonalPage();
+  render();
+}
+
+// ══════════════════════════════════════════════════════════
+//  SHARE PROGRESS
+// ══════════════════════════════════════════════════════════
+function shareProgress() {
+  if (!S || mySubIndex < 0) return;
+  const sub = S.subs[mySubIndex];
+  const paid = subPaid(sub);
+  const pct = Math.min(paid/sub.target*100,100).toFixed(0);
+  const { current } = calcStreak(mySubIndex);
+  const { debt } = calcDebt(mySubIndex);
+  const ti = todayIndex();
+  const todayStatus = ti >= 0 ? ((sub.log[ti]||0)>0 ? '✓ مدفوع':'✗ لم يُدفع') : 'خارج الدورة';
+  const text = `💰 نظام الادخار - ${sub.name}\nالتقدم: ${fmt(paid)} / ${fmt(sub.target)} ل.س (${pct}%)\n🔥 ${current} يوم متتالي | الديون: ${fmt(debt)} ل.س\nاليوم ${ti+1>=0?ti+1:'—'}: ${todayStatus}`;
+
+  if (navigator.share) {
+    navigator.share({ title:'نظام الادخار', text }).catch(()=>{});
+  } else {
+    navigator.clipboard.writeText(text).then(()=>{
+      toast('تم النسخ!', 'ok');
+    }).catch(()=>{
+      toast('فشل النسخ', 'err');
+    });
+  }
+}
+
+// ── Admin Settings Screen ──────────────────────────────────
+function renderAdminSettings() {
+  if (myRole !== 'admin' || !S) return;
+  const dateInp  = document.getElementById('settingsDateInp');
+  const dateLock = document.getElementById('settingsDateLock');
+  const saveBtn  = document.getElementById('settingsSaveDateBtn');
+  const locked   = hasData();
+  if (dateInp)  { dateInp.value = S.startDate||''; dateInp.disabled = locked; }
+  if (dateLock)   dateLock.style.display = locked ? '' : 'none';
+  if (saveBtn)    saveBtn.disabled = locked;
+
+  const emailEl = document.getElementById('adminEmailDisplay');
+  if (emailEl && currentUser)
+    emailEl.textContent = currentUser.displayName
+      ? `${currentUser.displayName} · ${currentUser.email}`
+      : currentUser.email;
+
+  const adminAv = document.getElementById('adminAvatar');
+  if (adminAv && currentUser?.photoURL) {
+    adminAv.style.backgroundImage = `url(${currentUser.photoURL})`;
+    adminAv.textContent = '';
+  }
+
+  const usersEl = document.getElementById('settingsUsersInfo');
+  if (usersEl && CONFIG) {
+    const status = CONFIG.locked ? 'مقفل — شخصان مسجّلان' : 'مفتوح — ينتظر الشخص الثاني';
+    usersEl.innerHTML = `
+      <div>📅 تاريخ البدء: <b style="color:var(--text)">${S.startDate||'—'}</b></div>
+      <div>👤 المستخدمون: <b style="color:var(--text)">${CONFIG.allowedUids.length} / 2</b></div>
+      <div>🔒 الحالة: <b style="color:${CONFIG.locked?'var(--green)':'var(--warn)'}">${status}</b></div>
+      <div>📦 الأرشيف: <b style="color:var(--text)">${S.archive?.length||0} دورة</b></div>`;
+  }
+
+  // Theme switch state
+  const ts = document.getElementById('themeSwitch');
+  if (ts) ts.classList.toggle('active', document.documentElement.getAttribute('data-theme') === 'light');
+}
+
+function saveSettingsDate() {
+  if (myRole !== 'admin' || hasData()) return;
+  const v = document.getElementById('settingsDateInp')?.value;
+  if (!v) return;
+  S.startDate = v;
+  _tableSubCount = -1;
+  save();
+}
+window.saveSettingsDate = saveSettingsDate;
+
+// ══════════════════════════════════════════════════════════
+//  THEME
+// ══════════════════════════════════════════════════════════
+function toggleTheme() {
+  const html = document.documentElement;
+  const current = html.getAttribute('data-theme');
+  const next = current === 'light' ? 'dark' : 'light';
+  if (next === 'dark') html.removeAttribute('data-theme');
+  else html.setAttribute('data-theme', 'light');
+  try { localStorage.setItem('sav_theme', next); } catch(e){}
+  renderAdminSettings();
+}
+
+// Apply saved theme on load
+try {
+  if (localStorage.getItem('sav_theme') === 'light') {
+    document.documentElement.setAttribute('data-theme', 'light');
+  }
+} catch(e){}
+
+// ══════════════════════════════════════════════════════════
+//  TABLE
+// ══════════════════════════════════════════════════════════
+function renderTableIfNeeded() {
+  if (_tableSubCount === S.subs.length) {
+    S.subs.forEach((sub,i) => {
+      const th = document.querySelector(`#logHead th[data-col="${i}"]`);
+      if (th) { th.textContent = sub.name; th.style.color = clr(i); }
+    });
+    return;
+  }
+  _tableSubCount = S.subs.length;
+  buildTable();
+}
+
+function buildTable() {
+  const thead = document.getElementById('logHead');
+  thead.innerHTML = `<th class="th-day">يوم</th>`;
+  S.subs.forEach((sub,i) => {
+    const th = document.createElement('th');
+    th.textContent = sub.name; th.style.color = clr(i);
+    th.setAttribute('data-col',i); thead.appendChild(th);
+  });
+
+  const tb   = document.getElementById('logBody');
+  tb.innerHTML = '';
+  const frag = document.createDocumentFragment();
+
+  for (let d = 0; d < CYCLE_LEN; d++) {
+    const tr = document.createElement('tr');
+    tr.id = `row-${d}`;
+    if (d>0 && d%7===0) tr.classList.add('week-sep');
+
+    const isFirst = d%7===0;
+    const tdN = document.createElement('td');
+    tdN.className = 'td-day';
+    if (isFirst) { tdN.classList.add('week-label'); tdN.setAttribute('data-week',`أ${Math.floor(d/7)+1}`); }
+    tdN.innerHTML = `<div class="td-day-num">${d+1}</div><div class="td-day-date">${dayLabel(d)}</div>`;
+    tr.appendChild(tdN);
+
+    S.subs.forEach((_,i) => {
+      const td = document.createElement('td');
+      const cell = document.createElement('div');
+      cell.className = 'day-cell unpaid'; cell.id = `c-${d}-${i}`;
+      attachCellEvents(cell, d, i);
+      td.appendChild(cell); tr.appendChild(td);
+    });
+    frag.appendChild(tr);
+  }
+  tb.appendChild(frag);
+}
+
+function updateCell(d, i) {
+  const cell = document.getElementById(`c-${d}-${i}`);
+  const sub  = S.subs[i];
+  if (!cell||!sub) return;
+  const v      = sub.log[d]||0;
+  const c      = clr(i);
+  const ti     = todayIndex();
+  const isPast = ti>=0 && d<ti;
+
+  if (v>0) {
+    cell.className = 'day-cell paid';
+    cell.style.background = rgba(c,0.15);
+    cell.style.color = v>=DFLT_AMT ? c : 'var(--warn)';
+    cell.textContent = fmt(v);
+  } else if (isPast) {
+    cell.className = 'day-cell unpaid missed-past';
+    cell.style.background = cell.style.color = '';
+    cell.textContent = '✗';
+  } else {
+    cell.className = 'day-cell unpaid';
+    cell.style.background = 'transparent'; cell.style.color = 'var(--dim)';
+    cell.textContent = '—';
+  }
+  if (myRole !== 'admin' && i !== mySubIndex) cell.classList.add('readonly');
+}
+
+function updateAllCells() {
+  for (let d=0; d<CYCLE_LEN; d++) S.subs.forEach((_,i)=>updateCell(d,i));
+}
+
+function highlightToday() {
+  document.querySelectorAll('.today-row').forEach(r=>r.classList.remove('today-row'));
+  const ti = todayIndex();
+  if (ti>=0) { const row=document.getElementById(`row-${ti}`); if(row) row.classList.add('today-row'); }
+}
+
+function attachCellEvents(cell, d, i) {
+  let dblFlag = false;
+  const canEdit = () => myRole==='admin' || i===mySubIndex;
+  cell.addEventListener('dblclick', e => {
+    e.preventDefault();
+    if (!canEdit()) return;
+    dblFlag = true;
+    if (navigator.vibrate) navigator.vibrate(30);
+    applyDefault(d, i);
+    setTimeout(()=>{ dblFlag=false; }, 400);
+  });
+  cell.addEventListener('click', () => {
+    if (dblFlag || !canEdit()) return;
+    openSheet(d, i);
+  });
+  cell.addEventListener('contextmenu', e => e.preventDefault());
+}
+
+function applyDefault(d, i) {
+  S.subs[i].log[d] = DFLT_AMT; save();
+  updateCell(d,i); renderGrand(); renderSubCards(); renderChart();
+  if (i===mySubIndex) renderPersonalPage();
+}
+
+// ══════════════════════════════════════════════════════════
+//  BOTTOM SHEET (v3: swipe to dismiss)
+// ══════════════════════════════════════════════════════════
+function openSheet(d, i) {
+  _d=d; _i=i;
+  const sub=S.subs[i], v=sub.log[d]||0, c=clr(i);
+  document.getElementById('sheetTitle').textContent = `يوم ${d+1}  •  ${dayLabel(d)}  —  ${sub.name}`;
+  document.getElementById('sheetHint').textContent  = v>0 ? `المدفوع: ${fmt(v)} ل.س` : 'لم يُسجَّل دفع — نقرتان لـ 10,000 فوراً';
+  const btn = document.getElementById('sheetDefBtn');
+  btn.textContent = `✓ تأكيد الافتراضي  (${fmt(DFLT_AMT)} ل.س)`; btn.style.background = c;
+  document.getElementById('sheetClearBtn').style.display = v>0 ? '' : 'none';
+  document.getElementById('sheetInp').value = '';
+  const ov = document.getElementById('sheet');
+  ov.style.display = 'flex';
+  requestAnimationFrame(()=>{
+    ov.style.opacity = '1';
+    document.getElementById('sheetBox').style.transform = 'translateY(0)';
+  });
+  setTimeout(()=>document.getElementById('sheetInp').focus(), 350);
+}
+
+function closeSheet() {
+  const ov = document.getElementById('sheet');
+  document.getElementById('sheetBox').style.transform = 'translateY(100%)';
+  ov.style.opacity = '0';
+  setTimeout(()=>{ ov.style.display = 'none'; }, 300);
+}
+
+function confirmDefault() { applyDefault(_d,_i); closeSheet(); }
+
+function confirmCustom() {
+  const raw = document.getElementById('sheetInp').value.replace(/\D/g,'');
+  const v   = Math.abs(parseInt(raw)||0);
+  if (!v) { document.getElementById('sheetInp').focus(); return; }
+  S.subs[_i].log[_d] = Math.min(v,MAX_INPUT); save();
+  updateCell(_d,_i); renderGrand(); renderSubCards(); renderChart();
+  if (_i===mySubIndex) renderPersonalPage();
+  closeSheet();
+}
+
+function clearDay() {
+  S.subs[_i].log[_d] = 0; save();
+  updateCell(_d,_i); renderGrand(); renderSubCards(); renderChart();
+  if (_i===mySubIndex) renderPersonalPage();
+  closeSheet();
+}
+
+function openPersonalTodaySheet() {
+  const ti = todayIndex();
+  if (ti>=0 && mySubIndex>=0) openSheet(ti, mySubIndex);
+}
+window.openPersonalTodaySheet = openPersonalTodaySheet;
+
+// Swipe-to-dismiss for bottom sheet
+(function() {
+  const box = document.getElementById('sheetBox');
+  let startY = 0, currentY = 0, isDragging = false;
+  box.addEventListener('touchstart', e => {
+    startY = e.touches[0].clientY;
+    isDragging = true;
+    box.style.transition = 'none';
+  }, { passive: true });
+  box.addEventListener('touchmove', e => {
+    if (!isDragging) return;
+    currentY = e.touches[0].clientY;
+    const diff = currentY - startY;
+    if (diff > 0) {
+      box.style.transform = `translateY(${diff}px)`;
+    }
+  }, { passive: true });
+  box.addEventListener('touchend', () => {
+    if (!isDragging) return;
+    isDragging = false;
+    box.style.transition = '';
+    const diff = currentY - startY;
+    if (diff > 80) {
+      closeSheet();
+    } else {
+      box.style.transform = 'translateY(0)';
+    }
+    startY = currentY = 0;
+  });
+})();
+
+// ══════════════════════════════════════════════════════════
+//  ADD / REMOVE USERS
+// ══════════════════════════════════════════════════════════
+function delUser(i) {
+  if (myRole!=='admin' || S.subs.length<=1) return;
+  if (!confirm(`حذف "${S.subs[i].name}" وكل بياناته؟`)) return;
+  S.subs.splice(i,1); _tableSubCount=-1; save();
+}
+window.delUser    = delUser;
+window.editName   = editName;
+window.saveTarget = saveTarget;
+
+// ══════════════════════════════════════════════════════════
+//  CHART
+// ══════════════════════════════════════════════════════════
+let chart = null;
+
+function buildChart() {
+  const ctx = document.getElementById('myChart').getContext('2d');
+  chart = new Chart(ctx, {
+    type:'line',
+    data:{ labels:Array.from({length:CYCLE_LEN},(_,i)=>i+1), datasets:[] },
+    options:{
+      responsive:true, maintainAspectRatio:true, animation:false,
+      plugins:{
+        legend:{ labels:{ color:'rgba(255,255,255,.45)', font:{family:'Cairo',size:10}, boxWidth:10, padding:11, filter:item=>!item.text.startsWith('__') } },
+        tooltip:{
+          backgroundColor:'#0f0f22', borderColor:'rgba(255,255,255,.08)', borderWidth:1,
+          titleFont:{family:'Cairo',size:11}, bodyFont:{family:'Cairo',size:11},
+          callbacks:{ label:ctx=>ctx.dataset.label.startsWith('__')?null:` ${ctx.dataset.label}: ${fmt(ctx.raw)} ل.س` },
+          filter:item=>!item.dataset.label.startsWith('__')
+        }
+      },
+      scales:{
+        x:{ ticks:{color:'rgba(255,255,255,.3)',font:{family:'Cairo',size:9}}, grid:{color:'rgba(255,255,255,.03)'} },
+        y:{ beginAtZero:true, ticks:{color:'rgba(255,255,255,.3)',font:{family:'Cairo',size:9},callback:v=>v>=1000?(v/1000)+'k':v}, grid:{color:'rgba(255,255,255,.03)'} }
+      }
+    }
+  });
+}
+
+function renderChart() {
+  if (!chart||!S) return;
+  const datasets = [];
+  S.subs.forEach((sub,i) => {
+    let cum=0;
+    datasets.push({
+      label:sub.name, data:sub.log.map(v=>{cum+=v;return cum;}),
+      borderColor:clr(i), backgroundColor:rgba(clr(i),.07),
+      borderWidth:2.5, fill:true, tension:.4, pointRadius:0, pointHoverRadius:4
+    });
+    datasets.push({
+      label:`__exp${i}`,
+      data:Array.from({length:CYCLE_LEN},(_,j)=>(j+1)*DFLT_AMT),
+      borderColor:rgba(clr(i),.28), borderWidth:1,
+      borderDash:[5,4], fill:false, tension:0, pointRadius:0
+    });
+  });
+  chart.data.datasets = datasets;
+  chart.update('none');
+}
+
+// ══════════════════════════════════════════════════════════
+//  ARCHIVE
+// ══════════════════════════════════════════════════════════
+function openArchiveConfirm() { buildReport(S.subs); openModal('modalReport'); }
+
+function openArchiveConfirmStep2() {
+  document.getElementById('archLabelInp').value = '';
+  openModal('modalArchiveConfirm');
+  setTimeout(()=>document.getElementById('archLabelInp').focus(),180);
+}
+window.openArchiveConfirmStep2 = openArchiveConfirmStep2;
+
+function buildReport(subs) {
+  const gp=grandP(), gt=grandT(), pct=gt>0?(gp/gt*100).toFixed(1):0;
+  document.getElementById('reportSubtitle').textContent = `${dayLabel(0)} ← ${dayLabel(CYCLE_LEN-1)}`;
+  const doneDays=Array.from({length:CYCLE_LEN},(_,i)=>subs.every(s=>(s.log[i]||0)>0)).filter(Boolean).length;
+  document.getElementById('reportGrandStats').innerHTML=`
+    <div class="report-stat"><div class="report-stat-val" style="color:#34d399">${fmt(gp)}</div><div class="report-stat-lbl">ل.س مدفوعة</div></div>
+    <div class="report-stat"><div class="report-stat-val" style="color:#818cf8">${pct}%</div><div class="report-stat-lbl">نسبة الإنجاز</div></div>
+    <div class="report-stat"><div class="report-stat-val" style="color:#4ade80">${doneDays}</div><div class="report-stat-lbl">يوم مكتمل</div></div>
+    <div class="report-stat"><div class="report-stat-val" style="color:#f87171">${CYCLE_LEN-doneDays}</div><div class="report-stat-lbl">يوم ناقص</div></div>`;
+  const pe=document.getElementById('reportPersons'); pe.innerHTML='';
+  subs.forEach((sub,i)=>{
+    const paid=subPaid(sub),pctP=Math.min(paid/sub.target*100,100);
+    const pDays=sub.log.filter(v=>v>0).length,miss=CYCLE_LEN-pDays;
+    const extra=sub.log.reduce((a,v)=>a+Math.max(0,v-DFLT_AMT),0);
+    const c=clr(i); const div=document.createElement('div');
+    div.className='report-person'; div.style.borderRightColor=c;
+    div.innerHTML=`
+      <div class="report-person-name" style="color:${c}">${sub.name}</div>
+      <div class="report-bar-wrap"><div class="report-bar-fill" style="width:${pctP}%;background:${c}"></div></div>
+      <div class="report-chips">
+        <span class="chip chip-n">${fmt(paid)} ل.س</span>
+        <span class="chip chip-n">${pctP.toFixed(0)}%</span>
+        <span class="chip chip-ok">✓ ${pDays}</span>
+        ${miss>0?`<span class="chip chip-bad">✗ ${miss}</span>`:''}
+        ${extra>0?`<span class="chip" style="background:rgba(129,140,248,.1);color:#818cf8">+${fmt(extra)}</span>`:''}
+      </div>`;
+    pe.appendChild(div);
+  });
+  const we=document.getElementById('reportWeeks'); we.innerHTML='';
+  for(let w=0;w<4;w++){
+    const s=w*7,e=Math.min(s+7,CYCLE_LEN);
+    const wt=subs.reduce((a,s)=>a+s.log.slice(s,e).reduce((x,y)=>x+y,0),0);
+    const cell=document.createElement('div'); cell.className='report-week-cell';
+    cell.innerHTML=`<div class="report-week-cell-lbl">أ${w+1}</div><div class="report-week-cell-val">${fmt(wt)}</div>`;
+    we.appendChild(cell);
+  }
+}
+
+function confirmArchive() {
+  const label=document.getElementById('archLabelInp').value.trim().slice(0,50)||`دورة ${dayLabel(0)} → ${dayLabel(CYCLE_LEN-1)}`;
+  S.archive.push({ label, date:new Date().toLocaleDateString('ar'), startDate:S.startDate, subs:deepClone(S.subs) });
+  S.subs.forEach(s=>{ s.log=Array(CYCLE_LEN).fill(0); });
+  const td=new Date(); td.setDate(td.getDate()+1);
+  S.startDate=td.toISOString().slice(0,10);
+  _tableSubCount=-1; save(); closeModal('modalArchiveConfirm');
+  toast('تمت الأرشفة بنجاح', 'ok');
+}
+
+function openArchiveList() {
+  const content=document.getElementById('archListContent');
+  if (!S.archive?.length) {
+    content.innerHTML='<div style="font-size:.78rem;color:var(--sub);text-align:center;padding:12px">لا يوجد أرشيف بعد.</div>';
+  } else {
+    content.innerHTML='';
+    S.archive.forEach((m,i)=>{
+      const tp=m.subs.reduce((a,s)=>a+s.log.reduce((x,y)=>x+y,0),0);
+      const tt=m.subs.reduce((a,s)=>a+s.target,0);
+      const div=document.createElement('div'); div.className='arch-item';
+      div.innerHTML=`
+        <div class="arch-item-title">${m.label}</div>
+        <div class="arch-item-meta">${m.date}  •  ${fmt(tp)} / ${fmt(tt)} ل.س</div>
+        <div class="arch-item-btns">
+          <button onclick="viewArchive(${i})">عرض</button>
+          <button onclick="restoreArchive(${i})">استعادة</button>
+          <button onclick="deleteArchive(${i})" style="color:var(--red)">حذف</button>
+        </div>`;
+      content.appendChild(div);
+    });
+  }
+  openModal('modalArchList');
+}
+
+function viewArchive(i) {
+  const m=S.archive[i];
+  const tp=m.subs.reduce((a,s)=>a+s.log.reduce((x,y)=>x+y,0),0);
+  const tt=m.subs.reduce((a,s)=>a+s.target,0);
+  document.getElementById('archViewTitle').textContent=m.label;
+  document.getElementById('archViewMeta').textContent=`${m.date} • ${fmt(tp)} / ${fmt(tt)} ل.س`;
+  let html='';
+  m.subs.forEach((sub,si)=>{
+    const c=clr(si),paid=sub.log.reduce((a,b)=>a+b,0);
+    html+=`<div style="margin-bottom:14px">
+      <div style="font-size:.84rem;font-weight:700;color:${c};margin-bottom:6px">${sub.name}: ${fmt(paid)} ل.س</div>
+      <div class="arch-view-grid">`;
+    sub.log.forEach((v,d)=>{
+      html+=`<div class="arch-cell" style="${v>0?`background:${rgba(c,.14)}`:''}">
+        <div class="arch-cell-day">${d+1}</div>
+        <div class="arch-cell-val" style="color:${v>0?c:'var(--dim)'}">${v>0?fmt(v):'—'}</div>
+      </div>`;
+    });
+    html+='</div></div>';
+  });
+  document.getElementById('archViewContent').innerHTML=html;
+  document.getElementById('archRestoreBtn').onclick=()=>restoreArchive(i);
+  closeModal('modalArchList'); openModal('modalArchView');
+}
+
+function restoreArchive(i) {
+  const m=S.archive[i];
+  if (!confirm(`استعادة "${m.label}"؟\nسيُحفظ الشهر الحالي في الأرشيف أولاً.`)) return;
+  S.archive.push({ label:`دورة ${dayLabel(0)} → ${dayLabel(CYCLE_LEN-1)} (مؤرشف تلقائياً)`, date:new Date().toLocaleDateString('ar'), startDate:S.startDate, subs:deepClone(S.subs) });
+  S.subs=deepClone(m.subs); S.startDate=m.startDate||S.startDate;
+  S.archive.splice(i,1); _tableSubCount=-1; save();
+  closeModal('modalArchView'); closeModal('modalArchList');
+  toast('تمت الاستعادة', 'ok');
+}
+
+function deleteArchive(i) {
+  if (!confirm(`حذف الأرشيف "${S.archive[i].label}" نهائياً؟`)) return;
+  S.archive.splice(i,1); save(); openArchiveList();
+}
+
+window.openArchiveList    = openArchiveList;
+window.openArchiveConfirm = openArchiveConfirm;
+window.confirmArchive     = confirmArchive;
+window.viewArchive        = viewArchive;
+window.restoreArchive     = restoreArchive;
+window.deleteArchive      = deleteArchive;
+
+// ══════════════════════════════════════════════════════════
+//  CLEAR
+// ══════════════════════════════════════════════════════════
+function confirmClear() {
+  if (myRole!=='admin') return;
+  S.subs.forEach(s=>{ s.log=Array(CYCLE_LEN).fill(0); });
+  _tableSubCount=-1; save(); closeModal('modalClear');
+  toast('تم مسح البيانات', 'warn');
+}
+window.confirmClear = confirmClear;
+
+// ══════════════════════════════════════════════════════════
+//  EXPORT / IMPORT
+// ══════════════════════════════════════════════════════════
+function exportJSON() {
+  const blob=new Blob([JSON.stringify(S,null,2)],{type:'application/json'});
+  const url=URL.createObjectURL(blob);
+  const a=document.createElement('a'); a.href=url; a.download=`savings_${S.startDate||'backup'}.json`;
+  a.click(); URL.revokeObjectURL(url);
+  toast('تم تصدير البيانات', 'ok');
+}
+function triggerImport() { document.getElementById('importFile').value=''; document.getElementById('importFile').click(); }
+function importJSON(e) {
+  const file=e.target.files[0]; if(!file) return;
+  const reader=new FileReader();
+  reader.onload=evt=>{
+    try {
+      const parsed=JSON.parse(evt.target.result);
+      if (!parsed?.subs||!Array.isArray(parsed.subs)) throw new Error('الملف لا يحتوي على بيانات صحيحة.');
+      parsed.subs.forEach((s,i)=>{
+        if (typeof s.name!=='string') throw new Error(`اسم المشترك ${i+1} غير صحيح.`);
+        if (!s.target||s.target<=0)   throw new Error(`هدف المشترك ${i+1} غير صحيح.`);
+        if (!Array.isArray(s.log))     throw new Error(`سجل المشترك ${i+1} غير صحيح.`);
+      });
+      S=normalizeState(parsed); _tableSubCount=-1; save();
+      toast('تم استيراد البيانات', 'ok');
+    } catch(err) { document.getElementById('importErrText').textContent=err.message; openModal('modalImportErr'); }
+  };
+  reader.readAsText(file);
+}
+window.exportJSON    = exportJSON;
+window.triggerImport = triggerImport;
+window.importJSON    = importJSON;
+
+// ══════════════════════════════════════════════════════════
+//  MODAL HELPERS
+// ══════════════════════════════════════════════════════════
+function openModal(id)  { document.getElementById(id).classList.add('open'); }
+function closeModal(id) { document.getElementById(id).classList.remove('open'); }
+window.openModal  = openModal;
+window.closeModal = closeModal;
+window.closeSheet     = closeSheet;
+window.confirmDefault = confirmDefault;
+window.confirmCustom  = confirmCustom;
+window.clearDay       = clearDay;
+window.toggleBatchMode = toggleBatchMode;
+window.batchPaySelected = batchPaySelected;
+window.shareProgress   = shareProgress;
+window.nextQuote       = nextQuote;
+window.toggleTheme     = toggleTheme;
+
+// ══════════════════════════════════════════════════════════
+//  SCREEN MANAGEMENT
+// ══════════════════════════════════════════════════════════
+function showScreen(name) {
+  document.getElementById('screen-login').classList.toggle('visible', name==='login');
+  document.getElementById('overlay-loading').style.display = name==='loading' ? 'flex' : 'none';
+  document.getElementById('app-wrapper').style.display     = name==='app'     ? 'block': 'none';
+  document.getElementById('screen-locked').classList.toggle('visible', name==='locked');
+}
+
+function showAppScreen(name) {
+  ['personal','shared','settings'].forEach(n => {
+    const el = document.getElementById('screen-'+n);
+    if (el) {
+      const active = n === name;
+      el.classList.toggle('active-screen', active);
+      el.style.display = active ? 'block' : 'none';
+    }
+  });
+  document.querySelectorAll('.nav-btn').forEach(btn =>
+    btn.classList.toggle('active', btn.dataset.screen === name));
+  currentScreen = name;
+
+  if (name==='shared')   { if(chart) chart.resize(); render(); }
+  if (name==='personal') renderPersonalPage();
+  if (name==='settings') renderAdminSettings();
+}
+window.showAppScreen = showAppScreen;
+
+function updateRoleUI() {
+  const isAdmin = myRole === 'admin';
+  document.querySelectorAll('.admin-only').forEach(el =>
+    el.classList.toggle('visible', isAdmin));
+}
+
+function hideLoading() {
+  showScreen('app');
+  showAppScreen('personal');
+  updateRoleUI();
+}
+
+function setSyncStatus(st) {
+  const el = document.getElementById('syncDot');
+  if (!el) return;
+  el.className = 'sync-dot ' + st;
+  const labels = { synced:'محفوظ ☁️', saving:'جاري الحفظ...', offline:'غير متصل ⚠️' };
+  let extra = _pendingWrites > 0 ? ` (${_pendingWrites} معلّق)` : '';
+  el.title = (labels[st]||'') + extra;
+}
+
+function setLoadingMsg(msg) {
+  const el = document.getElementById('loadingMsg');
+  if (el) el.textContent = msg;
+}
+
+function showError(msg) {
+  const b = document.getElementById('conn-banner');
+  if (!b) return;
+  b.textContent='⚠️ '+msg; b.style.display='block';
+  setTimeout(()=>{ b.style.display='none'; },6000);
+}
+
+window.addEventListener('offline',()=>{
+  setSyncStatus('offline');
+  const b=document.getElementById('conn-banner');
+  if(b){b.style.display='block';b.textContent='⚠️ غير متصل — البيانات تُحفظ محلياً وتُرفع عند عودة الإنترنت';}
+});
+window.addEventListener('online',()=>{
+  setSyncStatus('synced');
+  const b=document.getElementById('conn-banner');
+  if(b) b.style.display='none';
+  toast('تمت المزامنة ☁️', 'ok');
+});
+
+// ══════════════════════════════════════════════════════════
+//  AUTH
+// ══════════════════════════════════════════════════════════
+async function signInGoogle() {
+  const btn=document.getElementById('btnGoogle');
+  const err=document.getElementById('loginErr');
+  btn.disabled=true; err.textContent='';
+  try { await signInWithPopup(auth, new GoogleAuthProvider()); }
+  catch(e) { err.textContent='فشل تسجيل الدخول: '+(e.message||e.code); btn.disabled=false; }
+}
+
+function signOutUser() {
+  if (!confirm('تسجيل الخروج؟')) return;
+  if (unsubState)  { unsubState();  unsubState  = null; }
+  if (unsubConfig) { unsubConfig(); unsubConfig = null; }
+  S=null; CONFIG=null; myRole=null; mySubIndex=-1; chartBuilt=false;
+  signOut(auth);
+}
+window.signInGoogle = signInGoogle;
+window.signOutUser  = signOutUser;
+
+onAuthStateChanged(auth, user => {
+  if (user) {
+    currentUser = user;
+    const av = document.getElementById('userAvatar');
+    if (av) {
+      if (user.photoURL) { av.style.backgroundImage=`url(${user.photoURL})`; av.textContent=''; }
+      else av.textContent = user.displayName?.[0]||'👤';
+      av.title = `${user.displayName||user.email} — اضغط للخروج`;
+    }
+    showScreen('loading');
+    initUserAccess(user);
+  } else {
+    showScreen('login');
+    document.getElementById('btnGoogle').disabled = false;
+  }
+});
+
+</script>
+</body>
+</html>

@@ -1,0 +1,131 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Single-user settings and monthly savings goal configuration.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 32, "pattern": "^profile$" },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "baseCurrency": { "type": "string", "minLength": 3, "maxLength": 5, "pattern": "^[A-Z]{3,5}$" },
+        "monthlySavingsGoal": { "type": "number" },
+        "theme": { "type": "string", "enum": ["light", "dark"] },
+        "storageMode": { "type": "string", "enum": ["local", "firebase"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "displayName", "baseCurrency", "monthlySavingsGoal", "theme", "createdAt", "updatedAt"]
+    },
+    "Transaction": {
+      "title": "Transaction",
+      "description": "Independent income or expense record denominated in a single currency.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "type": { "type": "string", "enum": ["income", "expense"] },
+        "amount": { "type": "number" },
+        "currency": { "type": "string", "minLength": 3, "maxLength": 5, "pattern": "^[A-Z]{3,5}$" },
+        "date": { "type": "string", "format": "date", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "source": { "type": "string", "maxLength": 60 },
+        "category": { "type": "string", "maxLength": 60 },
+        "note": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "type", "amount", "currency", "date", "note", "createdAt", "updatedAt"]
+    },
+    "SavingEntry": {
+      "title": "SavingEntry",
+      "description": "Independent savings deposit record, never counted as an expense.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "amount": { "type": "number" },
+        "currency": { "type": "string", "minLength": 3, "maxLength": 5, "pattern": "^[A-Z]{3,5}$" },
+        "date": { "type": "string", "format": "date", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "note": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "amount", "currency", "date", "note", "createdAt", "updatedAt"]
+    },
+    "Currency": {
+      "title": "Currency",
+      "description": "Supported currency definition kept strictly separate without automatic FX conversion.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 3, "maxLength": 5, "pattern": "^[A-Z]{3,5}$" },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "symbol": { "type": "string", "minLength": 1, "maxLength": 8 },
+        "decimals": { "type": "integer" },
+        "isDefault": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "ownerUid", "name", "symbol", "decimals", "isDefault", "createdAt"]
+    },
+    "NamedLookup": {
+      "title": "NamedLookup",
+      "description": "Expense category or income source lookup item.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "isDefault": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "name", "isDefault", "createdAt"]
+    },
+    "MonthlyReport": {
+      "title": "MonthlyReport",
+      "description": "Immutable or regenerated monthly report snapshot keyed by YYYY-MM.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 7, "pattern": "^\\d{4}-\\d{2}$" },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "month": { "type": "string", "maxLength": 7, "pattern": "^\\d{4}-\\d{2}$" },
+        "savingsGoal": { "type": "number" },
+        "byCurrency": { "type": "object" },
+        "goalProgress": { "type": "object" },
+        "generatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "month", "savingsGoal", "byCurrency", "goalProgress", "generatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/settings/profile": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Single-user profile and monthly savings target."
+    },
+    "/users/{userId}/transactions/{transactionId}": {
+      "schema": { "$ref": "#/entities/Transaction" },
+      "description": "Income and expense transactions owned by userId."
+    },
+    "/users/{userId}/savings_entries/{savingId}": {
+      "schema": { "$ref": "#/entities/SavingEntry" },
+      "description": "Independent savings entries owned by userId."
+    },
+    "/users/{userId}/currencies/{currencyCode}": {
+      "schema": { "$ref": "#/entities/Currency" },
+      "description": "Custom and default currencies owned by userId."
+    },
+    "/users/{userId}/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/NamedLookup" },
+      "description": "Expense categories owned by userId."
+    },
+    "/users/{userId}/income_sources/{sourceId}": {
+      "schema": { "$ref": "#/entities/NamedLookup" },
+      "description": "Income sources owned by userId."
+    },
+    "/users/{userId}/monthly_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/MonthlyReport" },
+      "description": "Monthly financial summary snapshots owned by userId."
+    }
+  }
+}
