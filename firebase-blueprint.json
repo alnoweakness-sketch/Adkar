@@ -2,7 +2,7 @@
   "entities": {
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Single-user settings and monthly savings goal configuration.",
+      "description": "Single-user settings, monthly savings target, and manual USD/SYP valuation rate.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 32, "pattern": "^profile$" },
@@ -12,6 +12,9 @@
         "monthlySavingsGoal": { "type": "number" },
         "theme": { "type": "string", "enum": ["light", "dark"] },
         "storageMode": { "type": "string", "enum": ["local", "firebase"] },
+        "exchangeRateUsdToSyp": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+        "exchangeRateUpdatedAt": { "type": ["string", "null"], "format": "date-time" },
+        "lastCurrencies": { "type": "object" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -38,19 +41,39 @@
     },
     "SavingEntry": {
       "title": "SavingEntry",
-      "description": "Independent savings deposit record, never counted as an expense.",
+      "description": "Savings-goal progress only; never affects cash or net worth.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
         "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
         "amount": { "type": "number" },
         "currency": { "type": "string", "minLength": 3, "maxLength": 5, "pattern": "^[A-Z]{3,5}$" },
+        "direction": { "type": "string", "enum": ["deposit", "withdraw"] },
         "date": { "type": "string", "format": "date", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
         "note": { "type": "string", "maxLength": 500 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "ownerUid", "amount", "currency", "date", "note", "createdAt", "updatedAt"]
+    },
+    "CurrencyConversion": {
+      "title": "CurrencyConversion",
+      "description": "Real internal exchange transaction between SYP and USD with immutable transaction rate.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "fromCurrency": { "type": "string", "enum": ["SYP", "USD"] },
+        "toCurrency": { "type": "string", "enum": ["SYP", "USD"] },
+        "fromAmount": { "type": "number", "exclusiveMinimum": 0 },
+        "toAmount": { "type": "number", "exclusiveMinimum": 0 },
+        "exchangeRate": { "type": "number", "exclusiveMinimum": 0, "description": "SYP per USD at conversion time." },
+        "date": { "type": "string", "format": "date", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "note": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "fromCurrency", "toCurrency", "fromAmount", "toAmount", "exchangeRate", "date", "note", "createdAt", "updatedAt"]
     },
     "Currency": {
       "title": "Currency",
@@ -92,6 +115,11 @@
         "month": { "type": "string", "maxLength": 7, "pattern": "^\\d{4}-\\d{2}$" },
         "savingsGoal": { "type": "number" },
         "byCurrency": { "type": "object" },
+        "positionsByCurrency": { "type": "object" },
+        "exchangeRateUsdToSyp": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+        "exchangeRateUpdatedAt": { "type": ["string", "null"], "format": "date-time" },
+        "unifiedNetWorth": { "type": "object" },
+        "currencyConversions": { "type": "array", "items": { "type": "object" } },
         "goalProgress": { "type": "object" },
         "generatedAt": { "type": "string", "format": "date-time" }
       },
@@ -110,6 +138,10 @@
     "/users/{userId}/savings_entries/{savingId}": {
       "schema": { "$ref": "#/entities/SavingEntry" },
       "description": "Independent savings entries owned by userId."
+    },
+    "/users/{userId}/currency_conversions/{conversionId}": {
+      "schema": { "$ref": "#/entities/CurrencyConversion" },
+      "description": "Real currency exchange records, separate from income, expenses, and savings goals."
     },
     "/users/{userId}/currencies/{currencyCode}": {
       "schema": { "$ref": "#/entities/Currency" },

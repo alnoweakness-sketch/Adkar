@@ -62,13 +62,6 @@ export function renderMonthlyComparisonChart(canvasId, series, currencyCode, cur
           borderRadius: 4,
           maxBarThickness: 22
         },
-        {
-          label: 'الادخار',
-          data: series.map((item) => Math.max(0, item.savings)),
-          backgroundColor: colors.saving,
-          borderRadius: 4,
-          maxBarThickness: 22
-        }
       ]
     },
     options: {

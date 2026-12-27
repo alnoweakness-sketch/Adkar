@@ -8,6 +8,7 @@
  *   users/{userId}/settings/profile
  *   users/{userId}/transactions/{transactionId}
  *   users/{userId}/savings_entries/{savingId}
+ *   users/{userId}/currency_conversions/{conversionId}
  *   users/{userId}/income_sources/{sourceId}
  *   users/{userId}/categories/{categoryId}
  *   users/{userId}/currencies/{currencyCode}
@@ -138,6 +139,13 @@ export class FirebaseAdapter {
     for (const sv of state.savings_entries || []) {
       jobs.push(upsertWithTimestamps(fsMod.doc(this.db, 'users', uid, 'savings_entries', sv.id), sv));
     }
+    for (const conversion of state.currency_conversions || []) {
+      jobs.push(upsertWithTimestamps(fsMod.doc(this.db, 'users', uid, 'currency_conversions', conversion.id), conversion));
+    }
+    const conversionCollection = fsMod.collection(this.db, 'users', uid, 'currency_conversions');
+    const cloudConversions = await fsMod.getDocs(fsMod.query(conversionCollection, fsMod.limit(1000)));
+    const localConversionIds = new Set((state.currency_conversions || []).map((conversion) => conversion.id));
+    const deletedConversions = cloudConversions.docs.filter((conversion) => !localConversionIds.has(conversion.id));
     for (const rep of Object.values(state.monthly_reports || {})) {
       jobs.push(
         upsertWithTimestamps(fsMod.doc(this.db, 'users', uid, 'monthly_reports', rep.id), rep, {
@@ -149,6 +157,7 @@ export class FirebaseAdapter {
 
     await Promise.all(jobs);
     await batch.commit();
+    await Promise.all(deletedConversions.map((conversion) => fsMod.deleteDoc(conversion.ref)));
     return { syncedAt: new Date().toISOString() };
   }
 
@@ -159,13 +168,14 @@ export class FirebaseAdapter {
 
     const { fsMod } = this.sdk;
     const uid = this.currentUser.uid;
-    const [profileSnap, curSnap, catSnap, srcSnap, txSnap, svSnap, repSnap] = await Promise.all([
+    const [profileSnap, curSnap, catSnap, srcSnap, txSnap, svSnap, conversionSnap, repSnap] = await Promise.all([
       fsMod.getDoc(fsMod.doc(this.db, 'users', uid, 'settings', 'profile')),
       fsMod.getDocs(fsMod.query(fsMod.collection(this.db, 'users', uid, 'currencies'), fsMod.limit(50))),
       fsMod.getDocs(fsMod.query(fsMod.collection(this.db, 'users', uid, 'categories'), fsMod.limit(100))),
       fsMod.getDocs(fsMod.query(fsMod.collection(this.db, 'users', uid, 'income_sources'), fsMod.limit(100))),
       fsMod.getDocs(fsMod.query(fsMod.collection(this.db, 'users', uid, 'transactions'), fsMod.limit(1000))),
       fsMod.getDocs(fsMod.query(fsMod.collection(this.db, 'users', uid, 'savings_entries'), fsMod.limit(1000))),
+      fsMod.getDocs(fsMod.query(fsMod.collection(this.db, 'users', uid, 'currency_conversions'), fsMod.limit(1000))),
       fsMod.getDocs(fsMod.query(fsMod.collection(this.db, 'users', uid, 'monthly_reports'), fsMod.limit(60)))
     ]);
 
@@ -182,6 +192,7 @@ export class FirebaseAdapter {
       income_sources: srcSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
       transactions: txSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
       savings_entries: svSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
+      currency_conversions: conversionSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
       monthly_reports
     };
   }

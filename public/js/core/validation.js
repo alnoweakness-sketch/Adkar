@@ -300,7 +300,7 @@ export function validateSavingInput(input, availableCurrencies = SUPPORTED_CURRE
   };
 }
 
-export function validateCurrencyConversionInput(input, availableCurrencies = SUPPORTED_CURRENCY_CODES, exchangeRate = null) {
+export function validateCurrencyConversionInput(input, availableCurrencies = SUPPORTED_CURRENCY_CODES) {
   const fieldErrors = {};
   const errors = [];
   const addError = (field, message) => {
@@ -322,19 +322,22 @@ export function validateCurrencyConversionInput(input, availableCurrencies = SUP
     addError('toCurrency', 'يجب أن تكون عملتا التحويل مختلفتين');
   }
 
-  const rate = Number(exchangeRate);
-  if (!Number.isFinite(rate) || rate <= 0) {
-    addError('exchangeRate', 'يرجى تحديد سعر الصرف قبل تنفيذ التحويل');
-  }
-
   const fromMeta = getCurrencyEntry(fromCurrency, availableCurrencies);
-  const decimals = fromMeta?.decimals ?? (fromCurrency === 'SYP' ? 0 : 2);
-  const amountCheck = validateAmount(input?.amount, {
-    decimals,
+  const toMeta = getCurrencyEntry(toCurrency, availableCurrencies);
+  const fromDecimals = fromMeta?.decimals ?? (fromCurrency === 'SYP' ? 0 : 2);
+  const toDecimals = toMeta?.decimals ?? (toCurrency === 'SYP' ? 0 : 2);
+  const fromAmountCheck = validateAmount(input?.fromAmount, {
+    decimals: fromDecimals,
     strictDecimals: true,
     currencyCode: fromCurrency
   });
-  if (!amountCheck.valid) addError('amount', amountCheck.error);
+  if (!fromAmountCheck.valid) addError('fromAmount', fromAmountCheck.error);
+  const toAmountCheck = validateAmount(input?.toAmount, {
+    decimals: toDecimals,
+    strictDecimals: true,
+    currencyCode: toCurrency
+  });
+  if (!toAmountCheck.valid) addError('toAmount', toAmountCheck.error);
 
   const date = typeof input?.date === 'string' ? input.date.trim() : '';
   if (!isValidISODate(date)) addError('date', 'يرجى إدخال تاريخ صحيح');
@@ -344,18 +347,22 @@ export function validateCurrencyConversionInput(input, availableCurrencies = SUP
 
   if (errors.length > 0) return { valid: false, errors, fieldErrors };
 
-  const toAmount = fromCurrency === 'SYP'
-    ? roundAmount(amountCheck.value / rate, 2)
-    : roundAmount(amountCheck.value * rate, 0);
+  const exchangeRate = fromCurrency === 'SYP'
+    ? fromAmountCheck.value / toAmountCheck.value
+    : toAmountCheck.value / fromAmountCheck.value;
+  if (!Number.isFinite(exchangeRate) || exchangeRate <= 0 || exchangeRate > MAX_AMOUNT) {
+    addError('exchangeRate', 'سعر صرف العملية غير صالح');
+    return { valid: false, errors, fieldErrors };
+  }
 
   return {
     valid: true,
     value: {
       fromCurrency,
       toCurrency,
-      fromAmount: amountCheck.value,
-      toAmount,
-      exchangeRate: rate,
+      fromAmount: fromAmountCheck.value,
+      toAmount: toAmountCheck.value,
+      exchangeRate: roundAmount(exchangeRate, 4),
       date,
       note
     },
@@ -724,19 +731,19 @@ export function validateBackupPayload(payload) {
       {
         fromCurrency: conversion.fromCurrency,
         toCurrency: conversion.toCurrency,
-        amount: conversion.fromAmount,
+        fromAmount: conversion.fromAmount,
+        toAmount: conversion.toAmount,
         date: conversion.date,
         note: conversion.note
       },
-      currencyList,
-      conversion.exchangeRate
+      currencyList
     );
     if (!check.valid) {
       errors.push(`التحويل رقم ${i + 1}: ${check.errors.join('، ')}`);
       break;
     }
-    if (check.value.toAmount !== Number(conversion.toAmount)) {
-      errors.push(`مبلغ التحويل المستهدف رقم ${i + 1} غير صحيح`);
+    if (check.value.exchangeRate !== Number(conversion.exchangeRate)) {
+      errors.push(`سعر التحويل رقم ${i + 1} غير صحيح`);
       break;
     }
     seenConversionIds.add(conversion.id);
@@ -813,6 +820,7 @@ export function validateBackupPayload(payload) {
     summary: {
       transactions: data.transactions.length,
       savings: data.savings_entries.length,
+      currencyConversions: conversions.length,
       debts: debts.length,
       currencies: data.currencies.length,
       categories: data.categories.length,

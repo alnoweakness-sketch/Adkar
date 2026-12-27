@@ -48,10 +48,14 @@ service cloud.firestore {
       return (val is int || val is float) && val > 0 && val <= 999999999999;
     }
 
+    function isOptionalExchangeRate(data, key) {
+      return !(key in data) || data[key] == null || isPositiveAmount(data[key]);
+    }
+
     // ── Entity Validation Blueprints ────────────────────────
     function isValidProfile(data, userId) {
       return data.keys().hasAll(['id', 'ownerUid', 'displayName', 'baseCurrency', 'monthlySavingsGoal', 'theme', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'ownerUid', 'displayName', 'baseCurrency', 'monthlySavingsGoal', 'theme', 'storageMode', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerUid', 'displayName', 'baseCurrency', 'monthlySavingsGoal', 'theme', 'storageMode', 'exchangeRateUsdToSyp', 'exchangeRateUpdatedAt', 'lastCurrencies', 'createdAt', 'updatedAt'])
         && data.id == 'profile'
         && data.ownerUid == userId
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
@@ -59,6 +63,9 @@ service cloud.firestore {
         && isPositiveAmount(data.monthlySavingsGoal)
         && data.theme in ['light', 'dark']
         && (!('storageMode' in data) || data.storageMode in ['local', 'firebase'])
+        && isOptionalExchangeRate(data, 'exchangeRateUsdToSyp')
+        && (!('exchangeRateUpdatedAt' in data) || data.exchangeRateUpdatedAt == null || data.exchangeRateUpdatedAt is string)
+        && (!('lastCurrencies' in data) || data.lastCurrencies is map)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -81,11 +88,29 @@ service cloud.firestore {
 
     function isValidSaving(data, userId, savingId) {
       return data.keys().hasAll(['id', 'ownerUid', 'amount', 'currency', 'date', 'note', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'ownerUid', 'amount', 'currency', 'date', 'note', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerUid', 'amount', 'currency', 'direction', 'date', 'note', 'createdAt', 'updatedAt'])
         && data.id == savingId
         && data.ownerUid == userId
         && isPositiveAmount(data.amount)
         && isValidCurrencyCode(data.currency)
+        && (!('direction' in data) || data.direction in ['deposit', 'withdraw'])
+        && isValidDateString(data.date)
+        && data.note is string && data.note.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCurrencyConversion(data, userId, conversionId) {
+      return data.keys().hasAll(['id', 'ownerUid', 'fromCurrency', 'toCurrency', 'fromAmount', 'toAmount', 'exchangeRate', 'date', 'note', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerUid', 'fromCurrency', 'toCurrency', 'fromAmount', 'toAmount', 'exchangeRate', 'date', 'note', 'createdAt', 'updatedAt'])
+        && data.id == conversionId
+        && data.ownerUid == userId
+        && data.fromCurrency in ['SYP', 'USD']
+        && data.toCurrency in ['SYP', 'USD']
+        && data.fromCurrency != data.toCurrency
+        && isPositiveAmount(data.fromAmount)
+        && isPositiveAmount(data.toAmount)
+        && isPositiveAmount(data.exchangeRate)
         && isValidDateString(data.date)
         && data.note is string && data.note.size() <= 500
         && data.createdAt is timestamp
@@ -119,13 +144,18 @@ service cloud.firestore {
 
     function isValidMonthlyReport(data, userId, reportId) {
       return data.keys().hasAll(['id', 'ownerUid', 'month', 'savingsGoal', 'byCurrency', 'goalProgress', 'generatedAt'])
-        && data.keys().hasOnly(['id', 'ownerUid', 'month', 'savingsGoal', 'byCurrency', 'goalProgress', 'generatedAt'])
+        && data.keys().hasOnly(['id', 'ownerUid', 'month', 'savingsGoal', 'byCurrency', 'positionsByCurrency', 'exchangeRateUsdToSyp', 'exchangeRateUpdatedAt', 'unifiedNetWorth', 'currencyConversions', 'goalProgress', 'generatedAt'])
         && data.id == reportId
         && data.month == reportId
         && isValidMonthKey(data.month)
         && data.ownerUid == userId
         && isPositiveAmount(data.savingsGoal)
         && data.byCurrency is map
+        && (!('positionsByCurrency' in data) || data.positionsByCurrency is map)
+        && isOptionalExchangeRate(data, 'exchangeRateUsdToSyp')
+        && (!('exchangeRateUpdatedAt' in data) || data.exchangeRateUpdatedAt == null || data.exchangeRateUpdatedAt is string)
+        && (!('unifiedNetWorth' in data) || data.unifiedNetWorth is map)
+        && (!('currencyConversions' in data) || data.currencyConversions is list)
         && data.goalProgress is map
         && data.generatedAt is timestamp;
     }
@@ -143,7 +173,7 @@ service cloud.firestore {
           && incoming().ownerUid == existing().ownerUid
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'baseCurrency', 'monthlySavingsGoal', 'theme', 'storageMode', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'baseCurrency', 'monthlySavingsGoal', 'theme', 'storageMode', 'exchangeRateUsdToSyp', 'exchangeRateUpdatedAt', 'lastCurrencies', 'updatedAt']);
         allow delete: if false;
       }
 
@@ -182,6 +212,24 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['amount', 'currency', 'date', 'note', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(savingId);
+      }
+
+      match /currency_conversions/{conversionId} {
+        allow get: if isOwner(userId) && isValidId(conversionId);
+        allow list: if isOwner(userId) && existing().ownerUid == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(conversionId)
+          && isValidCurrencyConversion(incoming(), userId, conversionId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isOwner(userId)
+          && isValidId(conversionId)
+          && isValidCurrencyConversion(incoming(), userId, conversionId)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['fromCurrency', 'toCurrency', 'fromAmount', 'toAmount', 'exchangeRate', 'date', 'note', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(conversionId);
       }
 
       match /currencies/{currencyCode} {
@@ -249,7 +297,7 @@ service cloud.firestore {
           && incoming().ownerUid == existing().ownerUid
           && incoming().month == existing().month
           && incoming().generatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['savingsGoal', 'byCurrency', 'goalProgress', 'generatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['savingsGoal', 'byCurrency', 'positionsByCurrency', 'exchangeRateUsdToSyp', 'exchangeRateUpdatedAt', 'unifiedNetWorth', 'currencyConversions', 'goalProgress', 'generatedAt']);
         allow delete: if isOwner(userId) && isValidMonthKey(reportId);
       }
     }

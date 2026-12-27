@@ -143,8 +143,8 @@ function normalizeUserData(raw) {
 
   const currency_conversions = Array.isArray(raw.currency_conversions)
     ? raw.currency_conversions
-        .filter((conversion) => conversion && ['SYP', 'USD'].includes(String(conversion.fromCurrency || '').toUpperCase()))
         .map((conversion) => ({
+          ...conversion,
           id: conversion.id || generateId('conv'),
           fromCurrency: String(conversion.fromCurrency || '').toUpperCase(),
           toCurrency: String(conversion.toCurrency || '').toUpperCase(),
@@ -223,6 +223,7 @@ export class LocalStorageRepository {
     this.rescueKey = storageKey === STORAGE_KEYS.DATA ? STORAGE_KEYS.RESCUE : `${storageKey}_rescue`;
     this.preImportKey = storageKey === STORAGE_KEYS.DATA ? STORAGE_KEYS.PRE_IMPORT_BACKUP : `${storageKey}_pre_import`;
     this.preMigrationKey = storageKey === STORAGE_KEYS.DATA ? STORAGE_KEYS.PRE_MIGRATION_BACKUP : `${storageKey}_pre_v3_migration`;
+    this.preFinancialV4Key = storageKey === STORAGE_KEYS.DATA ? STORAGE_KEYS.PRE_FINANCIAL_V4_BACKUP : `${storageKey}_pre_financial_v4`;
     this.legacyBackupKey = storageKey === STORAGE_KEYS.DATA ? STORAGE_KEYS.LEGACY_CURRENCY_BACKUP : `${storageKey}_legacy_currency_backup`;
     this.isLockedCorrupted = false;
   }
@@ -302,9 +303,26 @@ export class LocalStorageRepository {
         }
       }
 
-      // Save an untouched pre-v3 migration backup before upgrading older schema versions
+      // Retain the original pre-migration snapshot for older schema versions.
       const parsedVersion = Number(parsed.schemaVersion) || 1;
       let preMigrationBackupSaved = Boolean(this.getPreMigrationBackup());
+      let preFinancialV4BackupSaved = Boolean(this.getPreFinancialV4Backup());
+      if (parsedVersion < 4 && !preFinancialV4BackupSaved) {
+        try {
+          store.setItem(
+            this.preFinancialV4Key,
+            JSON.stringify({
+              savedAt: new Date().toISOString(),
+              fromSchemaVersion: parsedVersion,
+              toSchemaVersion: SCHEMA_VERSION,
+              data: parsed
+            })
+          );
+          preFinancialV4BackupSaved = true;
+        } catch (migErr) {
+          console.warn('Could not save pre-financial-v4 backup:', migErr);
+        }
+      }
       if (parsedVersion < SCHEMA_VERSION && !preMigrationBackupSaved) {
         try {
           store.setItem(
@@ -330,7 +348,8 @@ export class LocalStorageRepository {
         rawError: null,
         legacyInfo,
         legacyBackupSaved,
-        preMigrationBackupSaved
+        preMigrationBackupSaved,
+        preFinancialV4BackupSaved
       };
     } catch (err) {
       console.error('Corrupted local storage state detected:', err);
@@ -381,6 +400,36 @@ export class LocalStorageRepository {
     } catch {
       return null;
     }
+  }
+
+  getPreFinancialV4Backup() {
+    const store = this.getStorage();
+    if (!store) return null;
+    try {
+      const raw = store.getItem(this.preFinancialV4Key);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' && parsed.data ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  restorePreFinancialV4Backup() {
+    const backup = this.getPreFinancialV4Backup();
+    if (!backup?.data) return null;
+    this.isLockedCorrupted = false;
+    const restored = normalizeUserData(backup.data);
+    this.save(restored, { force: true });
+    const store = this.getStorage();
+    if (store) {
+      try {
+        store.removeItem(this.preFinancialV4Key);
+      } catch {
+        // Keep the backup if cleanup is unavailable.
+      }
+    }
+    return restored;
   }
 
   restorePreMigrationBackup() {
@@ -564,6 +613,38 @@ export class LocalStorageRepository {
     return { ok: true, record };
   }
 
+  updateCurrencyConversion(state, id, input) {
+    if (!Array.isArray(state.currency_conversions)) return { ok: false, error: 'سجل التحويل غير موجود' };
+    const idx = state.currency_conversions.findIndex((conversion) => conversion.id === id);
+    if (idx === -1) return { ok: false, error: 'سجل التحويل غير موجود' };
+
+    const conversionsWithoutCurrent = state.currency_conversions.filter((conversion) => conversion.id !== id);
+    const position = calculateFinancialPosition(
+      { ...state, currency_conversions: conversionsWithoutCurrent },
+      input.fromCurrency,
+      state.currencies
+    );
+    if (position.availableBalance + 1e-9 < input.fromAmount) {
+      return { ok: false, error: 'الرصيد المتاح بالعملة المصدر غير كافٍ للتحويل' };
+    }
+
+    const prev = state.currency_conversions[idx];
+    const updated = {
+      ...prev,
+      fromCurrency: input.fromCurrency,
+      toCurrency: input.toCurrency,
+      fromAmount: Number(input.fromAmount),
+      toAmount: Number(input.toAmount),
+      exchangeRate: Number(input.exchangeRate),
+      date: input.date,
+      note: input.note || '',
+      updatedAt: new Date().toISOString()
+    };
+    state.currency_conversions[idx] = updated;
+    this.save(state);
+    return { ok: true, record: updated };
+  }
+
   deleteCurrencyConversion(state, id) {
     if (!Array.isArray(state.currency_conversions)) return null;
     const idx = state.currency_conversions.findIndex((conversion) => conversion.id === id);
@@ -571,6 +652,15 @@ export class LocalStorageRepository {
     const [removed] = state.currency_conversions.splice(idx, 1);
     this.save(state);
     return removed;
+  }
+
+  restoreCurrencyConversion(state, record) {
+    if (!record?.id) return false;
+    if (!Array.isArray(state.currency_conversions)) state.currency_conversions = [];
+    if (state.currency_conversions.some((conversion) => conversion.id === record.id)) return false;
+    state.currency_conversions.push({ ...record });
+    this.save(state);
+    return true;
   }
 
   updateSaving(state, id, patch) {
@@ -896,7 +986,10 @@ export class LocalStorageRepository {
     const txCount = (state.transactions || []).filter((t) => String(t.currency).toUpperCase() === target).length;
     const svCount = (state.savings_entries || []).filter((s) => String(s.currency).toUpperCase() === target).length;
     const dbCount = (state.debts || []).filter((d) => String(d.currency).toUpperCase() === target).length;
-    return txCount + svCount + dbCount;
+    const conversionCount = (state.currency_conversions || []).filter((conversion) =>
+      String(conversion.fromCurrency).toUpperCase() === target || String(conversion.toCurrency).toUpperCase() === target
+    ).length;
+    return txCount + svCount + dbCount + conversionCount;
   }
 
   addCurrency() {

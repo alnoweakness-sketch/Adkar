@@ -47,6 +47,7 @@ import {
   renderSettingsView,
   renderTransactionsView
 } from '../public/js/ui/views.js';
+import { FirebaseAdapter } from '../public/js/services/firebase-adapter.js';
 
 function installMockLocalStorage() {
   const store = new Map();
@@ -178,33 +179,188 @@ test('Financial engine isolates SYP and USD and never double-counts savings as e
   assert.equal(usdGoal.savedAmount, 1800000);
 });
 
-test('Real currency conversion moves available cash but does not revalue the converted USD after a rate change', () => {
+test('Real currency conversion works in both directions, validates available cash, persists, and edits/deletes reversibly', () => {
   installMockLocalStorage();
   const repo = new LocalStorageRepository('adkar_conversion_test');
   const state = repo.load();
-  repo.addTransaction(state, { type: 'income', amount: 100000, currency: 'SYP', date: '2026-12-01', source: 'الراتب', note: '' });
+  repo.addTransaction(state, { type: 'income', amount: 3000000, currency: 'SYP', date: '2026-12-01', source: 'الراتب', note: '' });
+  repo.addTransaction(state, { type: 'income', amount: 300, currency: 'USD', date: '2026-12-01', source: 'عمل حر', note: '' });
   repo.updateExchangeRate(state, 15000);
 
-  const check = validateCurrencyConversionInput(
-    { fromCurrency: 'SYP', toCurrency: 'USD', amount: '15000', date: '2026-12-02', note: '' },
-    state.currencies,
-    state.settings.exchangeRateUsdToSyp
-  );
+  const check = validateCurrencyConversionInput({
+    fromCurrency: 'SYP', toCurrency: 'USD', fromAmount: '1500000', toAmount: '100',
+    date: '2026-12-02', note: 'صرف فعلي'
+  }, state.currencies);
   assert.equal(check.valid, true);
-  assert.equal(check.value.toAmount, 1);
+  assert.equal(check.value.exchangeRate, 15000);
   const result = repo.addCurrencyConversion(state, check.value);
   assert.equal(result.ok, true);
 
   let syp = calculateFinancialPosition(state, 'SYP', state.currencies);
   let usd = calculateFinancialPosition(state, 'USD', state.currencies);
-  assert.equal(syp.availableBalance, 85000);
-  assert.equal(usd.availableBalance, 1);
+  assert.equal(syp.availableBalance, 1500000);
+  assert.equal(usd.availableBalance, 400);
+
+  const reverseCheck = validateCurrencyConversionInput({
+    fromCurrency: 'USD', toCurrency: 'SYP', fromAmount: '200', toAmount: '3000000',
+    date: '2026-12-03', note: ''
+  }, state.currencies);
+  assert.equal(reverseCheck.valid, true);
+  assert.equal(reverseCheck.value.exchangeRate, 15000);
+  const reverse = repo.addCurrencyConversion(state, reverseCheck.value);
+  assert.equal(reverse.ok, true);
+  assert.equal(calculateFinancialPosition(state, 'SYP', state.currencies).availableBalance, 4500000);
+  assert.equal(calculateFinancialPosition(state, 'USD', state.currencies).availableBalance, 200);
+
+  assert.equal(validateCurrencyConversionInput({
+    fromCurrency: 'SYP', toCurrency: 'USD', fromAmount: '5000000', toAmount: '1',
+    date: '2026-12-04', note: ''
+  }, state.currencies).valid, true);
+  assert.equal(repo.addCurrencyConversion(state, {
+    ...validateCurrencyConversionInput({
+      fromCurrency: 'SYP', toCurrency: 'USD', fromAmount: '5000000', toAmount: '1',
+      date: '2026-12-04', note: ''
+    }, state.currencies).value
+  }).ok, false);
+
+  const originalSypBalance = calculateFinancialPosition(state, 'SYP', state.currencies).availableBalance;
+  const originalUsdBalance = calculateFinancialPosition(state, 'USD', state.currencies).availableBalance;
+  const edited = validateCurrencyConversionInput({
+    fromCurrency: 'SYP', toCurrency: 'USD', fromAmount: '1500000', toAmount: '90',
+    date: '2026-12-02', note: 'تعديل'
+  }, state.currencies);
+  assert.equal(repo.updateCurrencyConversion(state, result.record.id, edited.value).ok, true);
+  assert.equal(calculateFinancialPosition(state, 'SYP', state.currencies).availableBalance, originalSypBalance);
+  assert.equal(calculateFinancialPosition(state, 'USD', state.currencies).availableBalance, originalUsdBalance - 10);
+
+  const backup = buildJSONBackupPayload(state);
+  const checkedBackup = validateBackupPayload(backup);
+  assert.equal(checkedBackup.valid, true);
+  assert.equal(checkedBackup.data.currency_conversions.length, 2);
+  const reloaded = new LocalStorageRepository('adkar_conversion_test').load();
+  assert.equal(reloaded.currency_conversions.length, 2);
+  assert.equal(reloaded.currency_conversions[0].exchangeRate, 16666.6667);
 
   repo.updateExchangeRate(state, 20000);
   const net = calculateUnifiedNetWorthUSD(state);
-  assert.equal(net.netSyp, 85000);
-  assert.equal(net.netUsd, 1);
-  assert.equal(net.netWorthUsd, 5.25);
+  assert.equal(net.netSyp, originalSypBalance);
+  assert.equal(net.netUsd, originalUsdBalance - 10);
+  assert.equal(net.netWorthUsd, 225 + 190);
+  assert.equal(state.currency_conversions[0].exchangeRate, 16666.6667);
+  const transferAgg = aggregateByCurrency(state.transactions, state.savings_entries, {
+    monthKey: '2026-12',
+    knownCurrencies: state.currencies
+  });
+
+  test('Firebase sync removes cloud currency conversions deleted locally', async () => {
+    const deletedPaths = [];
+    const batch = { set() {}, async commit() {} };
+    const remoteConversions = ['kept', 'removed'].map((id) => ({
+      id,
+      ref: { path: `users/user-1/currency_conversions/${id}` }
+    }));
+    const fsMod = {
+      collection: (_db, ...path) => ({ path: path.join('/') }),
+      doc: (_db, ...path) => ({ path: path.join('/') }),
+      query: (collectionRef) => collectionRef,
+      limit: () => ({}),
+      getDocs: async () => ({ docs: remoteConversions }),
+      getDoc: async () => ({ exists: () => false, data: () => ({}) }),
+      writeBatch: () => batch,
+      serverTimestamp: () => 'server-timestamp',
+      deleteDoc: async (ref) => deletedPaths.push(ref.path)
+    };
+    const adapter = new FirebaseAdapter();
+    adapter.config = { apiKey: 'test', projectId: 'test' };
+    adapter.app = {};
+    adapter.auth = {};
+    adapter.db = {};
+    adapter.currentUser = { uid: 'user-1' };
+    adapter.sdk = { fsMod };
+
+    await adapter.syncStateToCloud({
+      settings: { id: 'profile' },
+      currency_conversions: [{ id: 'kept' }]
+    });
+
+    assert.deepEqual(deletedPaths, ['users/user-1/currency_conversions/removed']);
+  });
+  assert.equal(transferAgg.SYP.income, 3000000);
+  assert.equal(transferAgg.SYP.expenses, 0);
+  assert.equal(calculateMonthlySavingsGoalProgress(state.savings_entries, '2026-12', 300000, 'SYP', state.currencies).savedAmount, 0);
+
+  const removed = repo.deleteCurrencyConversion(state, result.record.id);
+  assert.equal(removed.exchangeRate, 16666.6667);
+  assert.equal(repo.restoreCurrencyConversion(state, removed), true);
+  assert.equal(repo.deleteCurrencyConversion(state, reverse.record.id).id, reverse.record.id);
+  assert.equal(calculateFinancialPosition(state, 'SYP', state.currencies).availableBalance, 1500000);
+  assert.equal(calculateFinancialPosition(state, 'USD', state.currencies).availableBalance, originalUsdBalance + 190);
+});
+
+test('Savings, debts, and currency exchange integrate without mixing cash flows or double-counting', () => {
+  installMockLocalStorage();
+  const repo = new LocalStorageRepository('adkar_financial_integration_test');
+  const state = repo.load();
+  repo.addTransaction(state, { type: 'income', amount: 1000000, currency: 'SYP', date: '2026-12-01', source: 'الراتب', note: '' });
+  repo.addTransaction(state, { type: 'income', amount: 100, currency: 'USD', date: '2026-12-01', source: 'عمل حر', note: '' });
+  repo.addSaving(state, { direction: 'deposit', amount: 300000, currency: 'SYP', date: '2026-12-02', note: '' });
+  repo.addDebt(state, { personName: 'قرض نقدي', direction: 'owe', affectsBalance: true, amount: 200000, currency: 'SYP', date: '2026-12-02', note: '' });
+  repo.addDebt(state, { personName: 'دين قديم', direction: 'owe', affectsBalance: false, amount: 50000, currency: 'SYP', date: '2026-12-02', note: '' });
+  repo.updateExchangeRate(state, 15000);
+
+  const conversion = validateCurrencyConversionInput({
+    fromCurrency: 'SYP', toCurrency: 'USD', fromAmount: 300000, toAmount: 20,
+    date: '2026-12-03', note: ''
+  }, state.currencies);
+  assert.equal(repo.addCurrencyConversion(state, conversion.value).ok, true);
+
+  let syp = calculateFinancialPosition(state, 'SYP', state.currencies);
+  let usd = calculateFinancialPosition(state, 'USD', state.currencies);
+  assert.equal(syp.availableBalance, 900000);
+  assert.equal(usd.availableBalance, 120);
+  assert.equal(syp.debtsOwe, 250000);
+  assert.equal(syp.netFinancialPosition, 650000);
+  assert.equal(calculateMonthlySavingsGoalProgress(state.savings_entries, '2026-12', 300000, 'SYP', state.currencies).savedAmount, 300000);
+  assert.equal(aggregateByCurrency(state.transactions, state.savings_entries, {
+    monthKey: '2026-12', knownCurrencies: state.currencies
+  }).SYP.expenses, 0);
+  assert.equal(calculateUnifiedNetWorthUSD(state).netWorthUsd, 163.33);
+
+  repo.updateExchangeRate(state, 30000);
+  assert.equal(calculateFinancialPosition(state, 'SYP', state.currencies).availableBalance, 900000);
+  assert.equal(calculateFinancialPosition(state, 'USD', state.currencies).availableBalance, 120);
+  assert.equal(calculateUnifiedNetWorthUSD(state).netWorthUsd, 141.67);
+
+  const reloaded = new LocalStorageRepository('adkar_financial_integration_test').load();
+  assert.equal(reloaded.currency_conversions.length, 1);
+  assert.equal(calculateFinancialPosition(reloaded, 'SYP', reloaded.currencies).availableBalance, 900000);
+  assert.equal(calculateFinancialPosition(reloaded, 'USD', reloaded.currencies).availableBalance, 120);
+});
+
+test('Saving records only affect goal progress, including update and delete', () => {
+  installMockLocalStorage();
+  const repo = new LocalStorageRepository('adkar_savings_goal_only_test');
+  const state = repo.load();
+  repo.addTransaction(state, { type: 'income', amount: 1000000, currency: 'SYP', date: '2026-12-01', source: 'الراتب', note: '' });
+  const before = calculateFinancialPosition(state, 'SYP', state.currencies);
+
+  const saving = repo.addSaving(state, { direction: 'deposit', amount: 300000, currency: 'SYP', date: '2026-12-02', note: '' });
+  let after = calculateFinancialPosition(state, 'SYP', state.currencies);
+  assert.equal(after.availableBalance, before.availableBalance);
+  assert.equal(after.totalFunds, before.totalFunds);
+  assert.equal(after.netFinancialPosition, before.netFinancialPosition);
+  assert.equal(calculateMonthlySavingsGoalProgress(state.savings_entries, '2026-12', 300000, 'SYP', state.currencies).savedAmount, 300000);
+
+  repo.updateSaving(state, saving.id, { direction: 'deposit', amount: 500000, currency: 'SYP', date: '2026-12-02', note: '' });
+  after = calculateFinancialPosition(state, 'SYP', state.currencies);
+  assert.equal(after.availableBalance, before.availableBalance);
+  assert.equal(calculateMonthlySavingsGoalProgress(state.savings_entries, '2026-12', 300000, 'SYP', state.currencies).savedAmount, 500000);
+
+  repo.deleteSaving(state, saving.id);
+  after = calculateFinancialPosition(state, 'SYP', state.currencies);
+  assert.equal(after.availableBalance, before.availableBalance);
+  assert.equal(after.totalFunds, before.totalFunds);
+  assert.equal(calculateMonthlySavingsGoalProgress(state.savings_entries, '2026-12', 300000, 'SYP', state.currencies).savedAmount, 0);
 });
 
 test('Debts: create both directions, partial/full payments, remaining calculation, overpayment guard, currency isolation, reload persistence, edit & safe delete', () => {
@@ -432,9 +588,9 @@ test('Pre-import backup snapshot, category rename cascade, backup validation, an
   assert.equal(csv.includes("'=SUM(A1:A2)"), true);
 });
 
-test('Unified v3 financial logic: savings transfers, cash vs old debts, payments, netFinancialPosition per currency, and zero double counting', () => {
+test('Financial logic: savings affect goal only; cash debts and payments update balances and net position once', () => {
   installMockLocalStorage();
-  const repo = new LocalStorageRepository('adkar_v3_logic_test');
+  const repo = new LocalStorageRepository('adkar_v4_logic_test');
   const state = repo.load();
   const cur = state.currencies;
 
@@ -447,31 +603,31 @@ test('Unified v3 financial logic: savings transfers, cash vs old debts, payments
   assert.equal(pos.totalFunds, 800000);
   assert.equal(pos.netFinancialPosition, 800000);
 
-  // 2) Saving deposit moves cash without changing totalFunds or expenses
+  // 2) Saving deposit changes goal progress only.
   const depCheck = validateSavingInput({ amount: '300000', currency: 'SYP', date: '2026-12-03', direction: 'deposit' }, cur);
   assert.equal(depCheck.valid, true);
   assert.equal(depCheck.value.direction, 'deposit');
   repo.addSaving(state, depCheck.value);
   pos = calculateFinancialPosition(state, 'SYP', cur);
   assert.equal(pos.availableBalance, 800000);
-  assert.equal(pos.savingsBalance, 300000);
-  assert.equal(pos.totalFunds, 1100000);
-  assert.equal(pos.netFinancialPosition, 1100000);
+  assert.equal(pos.savingsBalance, 0);
+  assert.equal(pos.totalFunds, 800000);
+  assert.equal(pos.netFinancialPosition, 800000);
   let agg = aggregateByCurrency(state.transactions, state.savings_entries, { monthKey: '2026-12', knownCurrencies: cur });
   assert.equal(agg.SYP.expenses, 200000);
   assert.equal(agg.SYP.savingsDeposits, 300000);
   assert.equal(agg.SYP.savings, 300000);
 
-  // 3) Saving withdrawal returns cash to availableBalance, NOT income, leaves totalFunds unchanged, reduces net goal progress
+  // 3) Saving withdrawal changes goal progress only.
   const wdrCheck = validateSavingInput({ amount: '100000', currency: 'SYP', date: '2026-12-04', direction: 'withdraw' }, cur);
   assert.equal(wdrCheck.valid, true);
   assert.equal(wdrCheck.value.direction, 'withdraw');
   repo.addSaving(state, wdrCheck.value);
   pos = calculateFinancialPosition(state, 'SYP', cur);
   assert.equal(pos.availableBalance, 800000);
-  assert.equal(pos.savingsBalance, 200000);
-  assert.equal(pos.totalFunds, 1000000);
-  assert.equal(pos.netFinancialPosition, 1000000);
+  assert.equal(pos.savingsBalance, 0);
+  assert.equal(pos.totalFunds, 800000);
+  assert.equal(pos.netFinancialPosition, 800000);
   agg = aggregateByCurrency(state.transactions, state.savings_entries, { monthKey: '2026-12', knownCurrencies: cur });
   assert.equal(agg.SYP.income, 1000000);
   assert.equal(agg.SYP.savingsWithdrawals, 100000);
@@ -486,7 +642,7 @@ test('Unified v3 financial logic: savings transfers, cash vs old debts, payments
   pos = calculateFinancialPosition(state, 'SYP', cur);
   assert.equal(pos.availableBalance, 1050000);
   assert.equal(pos.debtsOwe, 250000);
-  assert.equal(pos.netFinancialPosition, 1000000);
+  assert.equal(pos.netFinancialPosition, 800000);
   agg = aggregateByCurrency(state.transactions, state.savings_entries, { monthKey: '2026-12', knownCurrencies: cur });
   assert.equal(agg.SYP.income, 1000000);
 
@@ -496,7 +652,7 @@ test('Unified v3 financial logic: savings transfers, cash vs old debts, payments
   pos = calculateFinancialPosition(state, 'SYP', cur);
   assert.equal(pos.availableBalance, 900000);
   assert.equal(pos.debtsOwedToMe, 150000);
-  assert.equal(pos.netFinancialPosition, 1000000);
+  assert.equal(pos.netFinancialPosition, 800000);
   agg = aggregateByCurrency(state.transactions, state.savings_entries, { monthKey: '2026-12', knownCurrencies: cur });
   assert.equal(agg.SYP.expenses, 200000);
 
@@ -505,14 +661,14 @@ test('Unified v3 financial logic: savings transfers, cash vs old debts, payments
   pos = calculateFinancialPosition(state, 'SYP', cur);
   assert.equal(pos.availableBalance, 950000);
   assert.equal(pos.debtsOwedToMe, 100000);
-  assert.equal(pos.netFinancialPosition, 1000000);
+  assert.equal(pos.netFinancialPosition, 800000);
 
   // 7) Repaying owed debt payment decreases cash & decreases liability, NOT expense, net unchanged
   repo.addDebtPayment(state, borrowed.id, { amount: 100000, date: '2026-12-08', note: '', affectsBalance: true });
   pos = calculateFinancialPosition(state, 'SYP', cur);
   assert.equal(pos.availableBalance, 850000);
   assert.equal(pos.debtsOwe, 150000);
-  assert.equal(pos.netFinancialPosition, 1000000);
+  assert.equal(pos.netFinancialPosition, 800000);
 
   // 8) Old debt (affectsBalance: false) does NOT change availableBalance, adjusts netFinancialPosition
   const oldDebtCheck = validateDebtInput({ personName: 'متجر', direction: 'owe', amount: '50000', currency: 'SYP', date: '2026-12-09', affectsBalance: false }, cur);
@@ -521,13 +677,13 @@ test('Unified v3 financial logic: savings transfers, cash vs old debts, payments
   pos = calculateFinancialPosition(state, 'SYP', cur);
   assert.equal(pos.availableBalance, 850000);
   assert.equal(pos.debtsOwe, 200000);
-  assert.equal(pos.netFinancialPosition, 950000);
+  assert.equal(pos.netFinancialPosition, 750000);
 
   // 9) Strict currency separation (USD untouched, SYP formula exact)
   repo.addTransaction(state, { type: 'income', amount: 500.25, currency: 'USD', date: '2026-12-10', source: 'عمل حر', note: '' });
   const allPos = calculateAllFinancialPositions(state, ['SYP', 'USD']);
-  assert.equal(allPos.SYP.totalFunds, 1050000);
-  assert.equal(allPos.SYP.netFinancialPosition, 950000);
+  assert.equal(allPos.SYP.totalFunds, 850000);
+  assert.equal(allPos.SYP.netFinancialPosition, 750000);
   assert.equal(allPos.USD.availableBalance, 500.25);
   assert.equal(allPos.USD.savingsBalance, 0);
   assert.equal(allPos.USD.debtsOwe, 0);
@@ -539,8 +695,8 @@ test('Unified v3 financial logic: savings transfers, cash vs old debts, payments
   assert.equal(activity.some((a) => a.recordKind === 'debt_payment'), true);
 
   // 11) Reload idempotency: repeated loads produce identical balances with no duplication
-  const reload1 = new LocalStorageRepository('adkar_v3_logic_test').load();
-  const reload2 = new LocalStorageRepository('adkar_v3_logic_test').load();
+  const reload1 = new LocalStorageRepository('adkar_v4_logic_test').load();
+  const reload2 = new LocalStorageRepository('adkar_v4_logic_test').load();
   assert.deepEqual(
     calculateFinancialPosition(reload1, 'SYP', reload1.currencies),
     calculateFinancialPosition(reload2, 'SYP', reload2.currencies)
@@ -566,7 +722,7 @@ test('Safe deletion of in-use income source preserves historical transaction lab
   assert.equal(state.income_sources.some((s) => s.id === salary.id), true);
 });
 
-test('Schema migration v2 -> v3 creates reversible backup, defaults legacy debts to old (affectsBalance: false), and legacy savings to deposit', () => {
+test('Schema migration to v4 preserves old savings, creates restorable backups, and does not invent cash effects', () => {
   const store = installMockLocalStorage();
   const v2State = {
     schemaVersion: 2,
@@ -596,22 +752,30 @@ test('Schema migration v2 -> v3 creates reversible backup, defaults legacy debts
 
   const repo = new LocalStorageRepository('adkar_v2_mig_test');
   const upgraded = repo.load();
-  assert.equal(upgraded.schemaVersion, 3);
+  assert.equal(upgraded.schemaVersion, 4);
   assert.equal(upgraded.savings_entries[0].direction, 'deposit');
   assert.equal(upgraded.debts[0].affectsBalance, false);
 
   // Legacy balance is not silently inflated by the old debt
   const pos = calculateFinancialPosition(upgraded, 'SYP', upgraded.currencies);
   assert.equal(pos.availableBalance, 500000);
-  assert.equal(pos.savingsBalance, 100000);
+  assert.equal(pos.savingsBalance, 0);
   assert.equal(pos.debtsOwe, 200000);
-  assert.equal(pos.netFinancialPosition, 400000);
+  assert.equal(pos.netFinancialPosition, 300000);
 
   // Untouched reversible pre-migration backup saved
   const migBackup = repo.getPreMigrationBackup();
   assert.ok(migBackup);
   assert.equal(migBackup.data.schemaVersion, 2);
   assert.equal(migBackup.data.debts[0].affectsBalance, undefined);
+  const financialBackup = repo.getPreFinancialV4Backup();
+  assert.ok(financialBackup);
+  assert.equal(financialBackup.data.schemaVersion, 2);
+  assert.equal(upgraded.savings_entries.length, 1);
+  const restored = repo.restorePreFinancialV4Backup();
+  assert.ok(restored);
+  assert.equal(restored.savings_entries[0].amount, 100000);
+  assert.equal(repo.load().savings_entries.length, 1);
 });
 
 test('Unified USD net worth: dual currency conversion, exact user example, rate change without mutating balances, negative values, zero double-counting, and locked report snapshots', () => {
@@ -652,40 +816,40 @@ test('Unified USD net worth: dual currency conversion, exact user example, rate 
   assert.equal(nw1.netUsd, 500);
   assert.equal(nw1.netSyp, 10000000);
 
-  // Add savings transfer & cash debt — neither should double-count net worth
+  // Saving is goal progress only; a cash debt and its liability cancel.
   repo.addSaving(state, { direction: 'deposit', amount: 3000000, currency: 'SYP', date: '2026-12-03', note: '' });
   repo.addDebt(state, { personName: 'علي', direction: 'owe', affectsBalance: true, amount: 200, currency: 'USD', date: '2026-12-04', note: '' });
   const nwAfterTransfers = calculateUnifiedNetWorthUSD(state);
-  assert.equal(nwAfterTransfers.netWorthUsd, 1366.67);
+  assert.equal(nwAfterTransfers.netWorthUsd, 1166.67);
 
   // Save monthly report snapshot at rate 15,000
   const snap1 = buildMonthlyReportSnapshot(state, '2026-12');
   repo.saveMonthlyReport(state, snap1);
   assert.equal(snap1.exchangeRateUsdToSyp, 15000);
-  assert.equal(snap1.unifiedNetWorth.netWorthUsd, 1366.67);
+  assert.equal(snap1.unifiedNetWorth.netWorthUsd, 1166.67);
 
   // Change exchange rate to 20,000 — display updates, original balances untouched, no income/expense created
   const txCountBefore = state.transactions.length;
   repo.updateExchangeRate(state, 20000);
   assert.equal(state.transactions.length, txCountBefore);
   const nw2 = calculateUnifiedNetWorthUSD(state);
-  assert.equal(nw2.netSyp, 13000000);
+  assert.equal(nw2.netSyp, 10000000);
   assert.equal(nw2.netUsd, 500);
-  assert.equal(nw2.sypInUsd, 650);
-  assert.equal(nw2.netWorthUsd, 1150);
+  assert.equal(nw2.sypInUsd, 500);
+  assert.equal(nw2.netWorthUsd, 1000);
 
   // Saved historical snapshot MUST keep its original locked rate & net worth!
   const reloaded = new LocalStorageRepository('adkar_nw_usd_test').load();
   const savedSnap = reloaded.monthly_reports['2026-12'];
   assert.equal(savedSnap.exchangeRateUsdToSyp, 15000);
-  assert.equal(savedSnap.unifiedNetWorth.netWorthUsd, 1366.67);
+  assert.equal(savedSnap.unifiedNetWorth.netWorthUsd, 1166.67);
 
   // Negative net currency stays strictly negative in unified net worth
   repo.addDebt(reloaded, { personName: 'مصرف', direction: 'owe', affectsBalance: false, amount: 15000000, currency: 'SYP', date: '2026-12-05', note: 'دين قديم' });
   const negNw = calculateUnifiedNetWorthUSD(reloaded);
-  assert.equal(negNw.netSyp, -2000000);
-  assert.equal(negNw.sypInUsd, -100);
-  assert.equal(negNw.netWorthUsd, 400);
+  assert.equal(negNw.netSyp, -5000000);
+  assert.equal(negNw.sypInUsd, -250);
+  assert.equal(negNw.netWorthUsd, 250);
 });
 
 test('Settings UI: visible add/edit/toggle/delete controls, active/disabled filters, safe delete of in-use categories & sources, and preserved historical labels', () => {

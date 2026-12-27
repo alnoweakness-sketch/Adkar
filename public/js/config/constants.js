@@ -1,5 +1,5 @@
 export const APP_NAME = 'Adkar Finance';
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 export const DEFAULT_USER_ID = 'local-user';
 export const BASE_SAVINGS_CURRENCY = 'SYP';
 export const DEFAULT_MONTHLY_SAVINGS_GOAL = 300000;
@@ -55,6 +55,7 @@ export const STORAGE_KEYS = Object.freeze({
   RESCUE: 'adkar_finance_corrupted_rescue',
   PRE_IMPORT_BACKUP: 'adkar_finance_pre_import_backup',
   PRE_MIGRATION_BACKUP: 'adkar_finance_pre_v3_migration_backup',
+  PRE_FINANCIAL_V4_BACKUP: 'adkar_finance_pre_financial_v4_backup',
   LEGACY_CURRENCY_BACKUP: 'adkar_finance_legacy_currency_backup',
   THEME: 'adkar_finance_theme'
 });

@@ -396,6 +396,7 @@ class AdkarApp {
       repo: this.repo,
       preImportBackup: this.repo.getPreImportBackup(),
       preMigrationBackup: this.repo.getPreMigrationBackup(),
+      preFinancialV4Backup: this.repo.getPreFinancialV4Backup(),
       legacyInfo: this.legacyInfo,
       legacyBackupSaved: this.legacyBackupSaved
     };
@@ -616,6 +617,30 @@ class AdkarApp {
       return;
     }
 
+    const editConversionBtn = e.target.closest('[data-edit-currency-conversion]');
+    if (editConversionBtn) {
+      const conversion = (this.state.currency_conversions || []).find((item) => item.id === editConversionBtn.dataset.editCurrencyConversion);
+      const form = document.getElementById('currencyConversionForm');
+      if (!conversion || !form) return;
+      form.conversionId.value = conversion.id;
+      form.fromCurrency.value = conversion.fromCurrency;
+      form.toCurrency.value = conversion.toCurrency;
+      form.fromAmount.value = conversion.fromAmount;
+      form.toAmount.value = conversion.toAmount;
+      form.date.value = conversion.date;
+      form.note.value = conversion.note || '';
+      form.querySelector('[type="submit"]').textContent = 'حفظ تعديل التحويل';
+      form.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
+    }
+
+    const deleteConversionBtn = e.target.closest('[data-delete-currency-conversion]');
+    if (deleteConversionBtn) {
+      const conversion = (this.state.currency_conversions || []).find((item) => item.id === deleteConversionBtn.dataset.deleteCurrencyConversion);
+      if (conversion) this.confirmDeleteCurrencyConversion(conversion);
+      return;
+    }
+
     const editSavingBtn = e.target.closest('[data-edit-saving]');
     if (editSavingBtn) {
       const sv = this.state.savings_entries.find((s) => s.id === editSavingBtn.dataset.editSaving);
@@ -686,9 +711,10 @@ class AdkarApp {
         showToast('لا توجد نسخة ما قبل الترقية للاستعادة', 'info');
         return;
       }
+
       openConfirmModal({
         title: 'استعادة نسخة ما قبل ترقية الحسابات',
-        message: `سيتم استعادة الحالة المحفوظة بتاريخ ${formatDateNumeric(snap.savedAt)} قبل تطبيق منطق v3. هل تريد المتابعة؟`,
+        message: `سيتم استعادة الحالة المحفوظة بتاريخ ${formatDateNumeric(snap.savedAt)} قبل ترقية مخطط البيانات. هل تريد المتابعة؟`,
         confirmLabel: 'استعادة',
         danger: true,
         onConfirm: () => {
@@ -698,6 +724,29 @@ class AdkarApp {
             this.focusCurrency = 'SYP';
             this.applyTheme(this.state.settings.theme || 'dark');
             showToast('تمت استعادة نسخة ما قبل الترقية', 'success');
+            this.render();
+          }
+        }
+      });
+      return;
+    }
+
+    if (e.target.closest('#restorePreFinancialV4Btn')) {
+      const snap = this.repo.getPreFinancialV4Backup();
+      if (!snap) {
+        showToast('لا توجد نسخة قبل تصحيح الحسابات متاحة', 'info');
+        return;
+      }
+      openConfirmModal({
+        title: 'استعادة نسخة ما قبل تصحيح الحسابات',
+        message: `سيتم استعادة البيانات المحفوظة بتاريخ ${formatDateNumeric(snap.savedAt)} قبل تحديث الحسابات. هل تريد المتابعة؟`,
+        confirmLabel: 'استعادة',
+        danger: true,
+        onConfirm: () => {
+          const restored = this.repo.restorePreFinancialV4Backup();
+          if (restored) {
+            this.state = restored;
+            showToast('تمت استعادة نسخة ما قبل تصحيح الحسابات', 'success');
             this.render();
           }
         }
@@ -766,7 +815,54 @@ class AdkarApp {
     });
   }
 
+  confirmDeleteCurrencyConversion(conversion) {
+    if (!this.ensureWritable()) return;
+    openConfirmModal({
+      title: 'تأكيد حذف تحويل العملة',
+      message: `سيتم حذف التحويل ${conversion.fromAmount} ${conversion.fromCurrency} إلى ${conversion.toAmount} ${conversion.toCurrency} بتاريخ ${formatDateNumeric(conversion.date)}، وإلغاء أثره النقدي. هل تريد المتابعة؟`,
+      onConfirm: () => {
+        const removed = this.repo.deleteCurrencyConversion(this.state, conversion.id);
+        this.render();
+        if (removed) {
+          showToast('تم حذف التحويل', 'success', {
+            actionLabel: 'تراجع',
+            onAction: () => {
+              this.repo.restoreCurrencyConversion(this.state, removed);
+              this.render();
+              showToast('تمت استعادة التحويل', 'info');
+            }
+          });
+        }
+      }
+    });
+  }
+
+  updateConversionRatePreview(form) {
+    const preview = form.querySelector('#conversionRatePreview');
+    if (!preview) return;
+    const check = validateCurrencyConversionInput(
+      {
+        fromCurrency: form.fromCurrency.value,
+        toCurrency: form.toCurrency.value,
+        fromAmount: form.fromAmount.value,
+        toAmount: form.toAmount.value,
+        date: form.date.value,
+        note: form.note.value
+      },
+      this.state.currencies
+    );
+    preview.textContent = check.valid
+      ? `سعر العملية المحفوظ: 1 USD = ${check.value.exchangeRate} SYP`
+      : 'سعر العملية: أدخل العملتين والمبلغين الصحيحين';
+  }
+
   handleViewInput(e) {
+    const conversionForm = e.target.closest('#currencyConversionForm');
+    if (conversionForm && ['fromAmount', 'toAmount', 'note'].includes(e.target.name)) {
+      this.updateConversionRatePreview(conversionForm);
+      return;
+    }
+
     const searchInput = e.target.closest('[data-filter-search]');
     if (!searchInput) return;
     const key = searchInput.dataset.filterSearch;
@@ -787,7 +883,7 @@ class AdkarApp {
       : '';
     openConfirmModal({
       title: 'تأكيد استعادة النسخة الاحتياطية',
-      message: `الملف صالح ويحتوي على ${result.summary.transactions} حركة، ${result.summary.savings} ادخار، و${result.summary.debts || 0} دين.${legacyWarning} ${preserveBackup ? 'سيتم حفظ نسخة أمان تلقائية من بياناتك الحالية قبل الاستبدال.' : ''}`,
+      message: `الملف صالح ويحتوي على ${result.summary.transactions} حركة، ${result.summary.savings} إدخال هدف، ${result.summary.currencyConversions || 0} تحويل عملة، و${result.summary.debts || 0} دين.${legacyWarning} ${preserveBackup ? 'سيتم حفظ نسخة أمان تلقائية من بياناتك الحالية قبل الاستبدال.' : ''}`,
       confirmLabel: 'استبدال واستعادة البيانات',
       danger: true,
       onConfirm: () => {
@@ -806,6 +902,12 @@ class AdkarApp {
   }
 
   async handleViewChange(e) {
+    const conversionForm = e.target.closest('#currencyConversionForm');
+    if (conversionForm && ['fromCurrency', 'toCurrency'].includes(e.target.name)) {
+      this.updateConversionRatePreview(conversionForm);
+      return;
+    }
+
     const scopeSel = e.target.closest('[data-filter-scope]');
     if (scopeSel) {
       const key = scopeSel.dataset.filterScope;
@@ -891,26 +993,29 @@ class AdkarApp {
         {
           fromCurrency: form.fromCurrency.value,
           toCurrency: form.toCurrency.value,
-          amount: form.amount.value,
+          fromAmount: form.fromAmount.value,
+          toAmount: form.toAmount.value,
           date: form.date.value,
           note: form.note.value
         },
-        this.state.currencies,
-        this.state.settings.exchangeRateUsdToSyp
+        this.state.currencies
       );
       if (!check.valid) {
         if (errorEl) errorEl.textContent = check.errors.join('، ');
         return;
       }
 
-      const res = this.repo.addCurrencyConversion(this.state, check.value);
+      const conversionId = form.conversionId.value;
+      const res = conversionId
+        ? this.repo.updateCurrencyConversion(this.state, conversionId, check.value)
+        : this.repo.addCurrencyConversion(this.state, check.value);
       if (!res.ok) {
         if (errorEl) errorEl.textContent = res.error;
         return;
       }
 
       showToast(
-        `تم التحويل: ${check.value.fromAmount} ${check.value.fromCurrency} إلى ${check.value.toAmount} ${check.value.toCurrency}`,
+        conversionId ? 'تم تعديل التحويل بنجاح' : `تم التحويل: ${check.value.fromAmount} ${check.value.fromCurrency} إلى ${check.value.toAmount} ${check.value.toCurrency}`,
         'success'
       );
       this.render();
@@ -1798,7 +1903,7 @@ class AdkarApp {
       const cloudData = await this.firebase.pullStateFromCloud();
       openConfirmModal({
         title: 'تأكيد استبدال البيانات من السحابة',
-        message: `تم جلب ${cloudData.transactions.length} حركة و${cloudData.savings_entries.length} ادخار من السحابة. هل تريد استبدال بياناتك المحلية بها؟`,
+        message: `تم جلب ${cloudData.transactions.length} حركة، ${cloudData.savings_entries.length} إدخال هدف، و${(cloudData.currency_conversions || []).length} تحويل عملة من السحابة. هل تريد استبدال بياناتك المحلية بها؟`,
         confirmLabel: 'استبدال البيانات المحلية',
         onConfirm: () => {
           this.state = this.repo.replaceAll(cloudData, { preserveBackup: true });

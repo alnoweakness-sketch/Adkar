@@ -158,8 +158,7 @@ export function aggregateByCurrency(transactions = [], savingsEntries = [], { mo
  * Rules:
  * - Income:               +availableBalance
  * - Expense:              -availableBalance
- * - Saving deposit:       +savingsBalance, +netFinancialPosition (cash remains available)
- * - Saving withdrawal:    -savingsBalance, -netFinancialPosition (cash remains available)
+ * - Savings entries:      goal progress only; no cash or asset impact
  * - Debt I owe (new cash):-nothing on income; +availableBalance, +debtsOwe
  * - Debt I owe (old):     +debtsOwe only (availableBalance unchanged)
  * - Debt I owe payment:   -availableBalance, -debtsOwe (not counted as expense)
@@ -167,8 +166,8 @@ export function aggregateByCurrency(transactions = [], savingsEntries = [], { mo
  * - Debt to me (old):     +debtsOwedToMe only (availableBalance unchanged)
  * - Debt to me payment:   +availableBalance, -debtsOwedToMe (not counted as income)
  *
- * totalFunds           = availableBalance + savingsBalance
- * netFinancialPosition = totalFunds + debtsOwedToMe - debtsOwe
+ * totalFunds           = availableBalance
+ * netFinancialPosition = availableBalance + debtsOwedToMe - debtsOwe
  */
 export function calculateFinancialPosition(state, currency, knownCurrencies = []) {
   const currencies = knownCurrencies.length > 0 ? knownCurrencies : (state?.currencies || []);
@@ -245,8 +244,6 @@ export function calculateFinancialPosition(state, currency, knownCurrencies = []
     }
   }
 
-  const savingsBalance = roundMoney(addExact(totalSavingsDeposits, -totalSavingsWithdrawals, dec), dec);
-
   let availableBalance = 0;
   availableBalance = addExact(availableBalance, totalIncome, dec);
   availableBalance = addExact(availableBalance, -totalExpenses, dec);
@@ -258,9 +255,9 @@ export function calculateFinancialPosition(state, currency, knownCurrencies = []
   availableBalance = addExact(availableBalance, conversionTargetIn, dec);
   availableBalance = roundMoney(availableBalance, dec);
 
-  const totalFunds = roundMoney(addExact(availableBalance, savingsBalance, dec), dec);
+  const totalFunds = availableBalance;
   const netFinancialPosition = roundMoney(
-    addExact(addExact(totalFunds, debtsOwedToMe, dec), -debtsOwe, dec),
+    addExact(addExact(availableBalance, debtsOwedToMe, dec), -debtsOwe, dec),
     dec
   );
 
@@ -270,7 +267,7 @@ export function calculateFinancialPosition(state, currency, knownCurrencies = []
     totalExpenses: roundMoney(totalExpenses, dec),
     totalSavingsDeposits: roundMoney(totalSavingsDeposits, dec),
     totalSavingsWithdrawals: roundMoney(totalSavingsWithdrawals, dec),
-    savingsBalance,
+    savingsBalance: 0,
     debtCashIn: roundMoney(debtCashIn, dec),
     debtCashOut: roundMoney(debtCashOut, dec),
     debtRepaidOut: roundMoney(debtRepaidOut, dec),
@@ -296,8 +293,8 @@ export function calculateAllFinancialPositions(state, currencyCodes = SUPPORTED_
  * Display-only unified net worth valuation in USD.
  * Never mutates stored balances or performs real currency conversions.
  *
- * netSyp = availableSYP + savingsSYP + debtsOwedToMeSYP - debtsOweSYP
- * netUsd = availableUSD + savingsUSD + debtsOwedToMeUSD - debtsOweUSD
+ * netSyp = availableSYP + debtsOwedToMeSYP - debtsOweSYP
+ * netUsd = availableUSD + debtsOwedToMeUSD - debtsOweUSD
  * netWorthUsd = netUsd + (netSyp / exchangeRateUsdToSyp)
  */
 export function calculateUnifiedNetWorthUSD(state, exchangeRateOverride = undefined) {
@@ -322,7 +319,6 @@ export function calculateUnifiedNetWorthUSD(state, exchangeRateOverride = undefi
       sypInUsd: null,
       netWorthUsd: null,
       availableUsdEquiv: null,
-      savingsUsdEquiv: null,
       debtsOwedToMeUsdEquiv: null,
       debtsOweUsdEquiv: null
     };
@@ -340,7 +336,6 @@ export function calculateUnifiedNetWorthUSD(state, exchangeRateOverride = undefi
     sypInUsd: roundMoney(sypInUsdRaw, 2),
     netWorthUsd: roundMoney(usdPos.netFinancialPosition + sypInUsdRaw, 2),
     availableUsdEquiv: roundMoney(usdPos.availableBalance + (sypPos.availableBalance / parsedRate), 2),
-    savingsUsdEquiv: roundMoney(usdPos.savingsBalance + (sypPos.savingsBalance / parsedRate), 2),
     debtsOwedToMeUsdEquiv: roundMoney(usdPos.debtsOwedToMe + (sypPos.debtsOwedToMe / parsedRate), 2),
     debtsOweUsdEquiv: roundMoney(usdPos.debtsOwe + (sypPos.debtsOwe / parsedRate), 2)
   };
@@ -562,6 +557,9 @@ export function buildMonthlyReportSnapshot(state, monthKey) {
     currencies,
     exchangeRateUsdToSyp
   );
+  const currencyConversions = (state?.currency_conversions || [])
+    .filter((conversion) => isDateInMonth(conversion.date, monthKey))
+    .map((conversion) => ({ ...conversion }));
 
   const exchangeRateUpdatedAt = exchangeRateUsdToSyp ? (state?.settings?.exchangeRateUpdatedAt || null) : null;
   const unifiedNetWorth = calculateUnifiedNetWorthUSD(state, exchangeRateUsdToSyp);
@@ -574,6 +572,7 @@ export function buildMonthlyReportSnapshot(state, monthKey) {
     exchangeRateUsdToSyp,
     exchangeRateUpdatedAt,
     unifiedNetWorth,
+    currencyConversions,
     savingsGoal: goalProgress.target,
     goalProgress,
     generatedAt: new Date().toISOString()

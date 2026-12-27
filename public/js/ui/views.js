@@ -184,7 +184,7 @@ export function renderDashboardView(ctx) {
     netFlow: 0
   };
   const series = buildMonthlySeries(state.transactions, state.savings_entries, effectiveFocus, activeMonth, 6, supported);
-  const hasSeriesData = series.some((s) => s.income > 0 || s.expenses > 0 || Math.abs(s.savings) > 0);
+  const hasSeriesData = series.some((s) => s.income > 0 || s.expenses > 0);
 
   const goal = calculateMonthlySavingsGoalProgress(
     state.savings_entries,
@@ -239,16 +239,14 @@ export function renderDashboardView(ctx) {
 
         <div class="nw-breakdown-grid">
           <div class="nw-metric">
-            <span class="nw-metric-label">الرصيد المتاح</span>
-            <span class="nw-metric-val num ${netWorth.hasRate && netWorth.availableUsdEquiv < 0 ? 'num-expense' : ''}">
-              ${netWorth.hasRate ? escapeHTML(formatMoney(netWorth.availableUsdEquiv, 'USD', supported)) : '—'}
+            <span class="nw-metric-label">نقد SYP المكافئ USD</span>
+            <span class="nw-metric-val num ${netWorth.hasRate && netWorth.sypPosition.availableBalance < 0 ? 'num-expense' : ''}">
+              ${netWorth.hasRate ? escapeHTML(formatMoney(netWorth.sypPosition.availableBalance / netWorth.exchangeRate, 'USD', supported)) : '—'}
             </span>
           </div>
           <div class="nw-metric">
-            <span class="nw-metric-label">المدخرات</span>
-            <span class="nw-metric-val num num-saving">
-              ${netWorth.hasRate ? escapeHTML(formatMoney(netWorth.savingsUsdEquiv, 'USD', supported)) : '—'}
-            </span>
+            <span class="nw-metric-label">نقد USD</span>
+            <span class="nw-metric-val num">${escapeHTML(formatMoney(netWorth.usdPosition.availableBalance, 'USD', supported))}</span>
           </div>
           <div class="nw-metric">
             <span class="nw-metric-label">ديون لي</span>
@@ -298,10 +296,6 @@ export function renderDashboardView(ctx) {
                   <span class="cur-mini-val num ${p.availableBalance < 0 ? 'num-expense' : ''}">${escapeHTML(formatMoney(p.availableBalance, code, supported))}</span>
                 </div>
                 <div class="cur-mini">
-                  <span class="kicker">الادخار</span>
-                  <span class="cur-mini-val num num-saving">${escapeHTML(formatMoney(p.savingsBalance, code, supported))}</span>
-                </div>
-                <div class="cur-mini">
                   <span class="kicker">الصافي المالي</span>
                   <span class="cur-mini-val num ${p.netFinancialPosition < 0 ? 'num-expense' : ''}">${escapeHTML(formatMoney(p.netFinancialPosition, code, supported))}</span>
                 </div>
@@ -324,11 +318,11 @@ export function renderDashboardView(ctx) {
 
         <article class="kpi-card">
           <div class="kpi-head-row">
-            <span class="kicker">إجمالي المدخرات · <span class="num">${escapeHTML(effectiveFocus)}</span></span>
+            <span class="kicker">تقدم هدف الادخار · <span class="num">SYP</span></span>
             ${renderTonalIcon('saving', '<path d="M12 21a9 9 0 1 0-9-9 9 9 0 0 0 9 9Z"/><path d="M12 7v5l3 2"/>', 'kpi-icon')}
           </div>
-          <div class="kpi-value num num-saving">${escapeHTML(formatMoney(focusPos.savingsBalance, effectiveFocus, supported))}</div>
-          <span class="kpi-sub">منفصل عن المصاريف</span>
+          <div class="kpi-value num num-saving">${escapeHTML(formatMoney(goal.savedAmount, 'SYP', supported))} / ${escapeHTML(formatMoney(goal.target, 'SYP', supported))}</div>
+          <span class="kpi-sub">${escapeHTML(goal.percentage.toFixed(1))}% من الهدف الشهري · ليس رصيداً نقدياً</span>
         </article>
 
         <article class="kpi-card">
@@ -402,12 +396,8 @@ export function renderDashboardView(ctx) {
               <span>الرصيد المتاح</span>
               <span class="pos-val num ${focusPos.availableBalance < 0 ? 'num-expense' : ''}">${escapeHTML(formatMoney(focusPos.availableBalance, effectiveFocus, supported))}</span>
             </div>
-            <div class="pos-row">
-              <span>+ رصيد الادخار</span>
-              <span class="pos-val num num-saving">${escapeHTML(formatMoney(focusPos.savingsBalance, effectiveFocus, supported))}</span>
-            </div>
             <div class="pos-row subtotal">
-              <span>إجمالي الأموال</span>
+              <span>الرصيد النقدي</span>
               <span class="pos-val num">${escapeHTML(formatMoney(focusPos.totalFunds, effectiveFocus, supported))}</span>
             </div>
             <div class="pos-row">
@@ -500,7 +490,7 @@ export function hydrateDashboardCharts(ctx) {
   const supported = getSupportedCurrencies(state);
   const effectiveFocus = SUPPORTED_CURRENCY_CODES.includes(focusCurrency) ? focusCurrency : 'SYP';
   const series = buildMonthlySeries(state.transactions, state.savings_entries, effectiveFocus, activeMonth, 6, supported);
-  if (series.some((s) => s.income > 0 || s.expenses > 0 || Math.abs(s.savings) > 0)) {
+  if (series.some((s) => s.income > 0 || s.expenses > 0)) {
     renderMonthlyComparisonChart('dashboardMonthlyChart', series, effectiveFocus, supported);
   }
 }
@@ -665,7 +655,6 @@ export function renderSavingsListContent(state, activeMonth, f) {
 export function renderSavingsView(ctx) {
   const { state, activeMonth, filters } = ctx;
   const supported = getSupportedCurrencies(state);
-  const positions = calculateAllFinancialPositions(state, SUPPORTED_CURRENCY_CODES);
   const f = filters.savings;
   const goal = calculateMonthlySavingsGoalProgress(
     state.savings_entries,
@@ -679,21 +668,14 @@ export function renderSavingsView(ctx) {
 
   return `
     <div class="dash-stack">
-      <section class="kpi-grid" style="grid-template-columns: repeat(3, minmax(0, 1fr));">
-        <article class="kpi-card">
-          <span class="kicker">رصيد الادخار · SYP</span>
-          <div class="kpi-value num num-saving">${escapeHTML(formatMoney(positions.SYP.savingsBalance, 'SYP', supported))}</div>
-        </article>
-        <article class="kpi-card">
-          <span class="kicker">رصيد الادخار · USD</span>
-          <div class="kpi-value num num-saving">${escapeHTML(formatMoney(positions.USD.savingsBalance, 'USD', supported))}</div>
-        </article>
+      <section class="kpi-grid" style="grid-template-columns: minmax(0, 1fr);">
         <article class="kpi-card">
           <div style="display:flex;align-items:baseline;justify-content:space-between;gap:8px;">
             <span class="kicker">هدف <span class="num">${escapeHTML(formatMonthLabel(activeMonth))}</span> · SYP</span>
             <span class="num num-saving" style="font-weight:700;font-size:0.9rem;">${escapeHTML(goal.percentage.toFixed(1))}%</span>
           </div>
           <div class="kpi-value num" style="font-size:1.22rem;">${escapeHTML(formatMoney(goal.savedAmount, 'SYP', supported))} <span class="kicker">/ ${escapeHTML(formatMoney(goal.target, 'SYP', supported))}</span></div>
+          <span class="kpi-sub">مؤشر تقدم فقط؛ لا يغيّر الأرصدة النقدية أو صافي الثروة</span>
           <div class="progress-track"><div class="progress-fill" style="width:${goal.progressBarPercent}%"></div></div>
         </article>
       </section>
@@ -914,8 +896,11 @@ export function renderReportsView(ctx) {
     supported,
     state.settings.exchangeRateUsdToSyp
   );
-  const hasSeriesData = series.some((s) => s.income > 0 || s.expenses > 0 || Math.abs(s.savings) > 0);
+  const hasSeriesData = series.some((s) => s.income > 0 || s.expenses > 0);
   const savedSnapshots = Object.values(state.monthly_reports || {}).sort((a, b) => b.month.localeCompare(a.month));
+  const monthlyConversions = (state.currency_conversions || [])
+    .filter((conversion) => isDateInMonth(conversion.date, activeMonth))
+    .sort((a, b) => b.date.localeCompare(a.date));
 
   return `
     <div class="dash-stack">
@@ -964,9 +949,7 @@ export function renderReportsView(ctx) {
             <thead>
               <tr>
                 <th>العملة</th>
-                <th class="th-num">الرصيد المتاح</th>
-                <th class="th-num">المدخرات</th>
-                <th class="th-num">إجمالي الأموال</th>
+                <th class="th-num">الرصيد النقدي الفعلي</th>
                 <th class="th-num">ديون لي</th>
                 <th class="th-num">ديون عليّ</th>
                 <th class="th-num">صافي الوضع المالي</th>
@@ -979,8 +962,6 @@ export function renderReportsView(ctx) {
                   <tr>
                     <td><strong class="num">${escapeHTML(code)}</strong></td>
                     <td class="td-num"><span class="num ${p.availableBalance < 0 ? 'num-expense' : ''}">${escapeHTML(formatMoney(p.availableBalance, code, supported))}</span></td>
-                    <td class="td-num"><span class="num num-saving">${escapeHTML(formatMoney(p.savingsBalance, code, supported))}</span></td>
-                    <td class="td-num"><span class="num">${escapeHTML(formatMoney(p.totalFunds, code, supported))}</span></td>
                     <td class="td-num"><span class="num num-income">${escapeHTML(formatMoney(p.debtsOwedToMe, code, supported))}</span></td>
                     <td class="td-num"><span class="num num-expense">${escapeHTML(formatMoney(p.debtsOwe, code, supported))}</span></td>
                     <td class="td-num"><strong class="num ${p.netFinancialPosition < 0 ? 'num-expense' : 'num-accent'}">${escapeHTML(formatMoney(p.netFinancialPosition, code, supported))}</strong></td>
@@ -1004,7 +985,6 @@ export function renderReportsView(ctx) {
                 <th class="th-num">الدخل</th>
                 <th class="th-num">المصاريف</th>
                 <th class="th-num">الصافي التشغيلي</th>
-                <th class="th-num">صافي الادخار</th>
               </tr>
             </thead>
             <tbody>
@@ -1016,7 +996,6 @@ export function renderReportsView(ctx) {
                     <td class="td-num"><span class="num num-income">${escapeHTML(formatMoney(b.income, code, supported))}</span></td>
                     <td class="td-num"><span class="num num-expense">${escapeHTML(formatMoney(b.expenses, code, supported))}</span></td>
                     <td class="td-num"><span class="num ${b.netFlow < 0 ? 'num-expense' : ''}">${escapeHTML(formatMoney(b.netFlow, code, supported, { signed: true }))}</span></td>
-                    <td class="td-num"><span class="num num-saving">${escapeHTML(formatMoney(b.savings, code, supported, { signed: b.savings < 0 }))}</span></td>
                   </tr>
                 `;
               }).join('')}
@@ -1031,6 +1010,23 @@ export function renderReportsView(ctx) {
           </div>
           <div class="progress-track"><div class="progress-fill" style="width:${goal.progressBarPercent}%"></div></div>
         </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2 class="card-title">تحويلات العملات · <span class="num">${escapeHTML(formatMonthLabel(activeMonth))}</span></h2>
+        </div>
+        ${monthlyConversions.length
+          ? `<div class="breakdown-list">
+              ${monthlyConversions.map((conversion) => `
+                <div class="breakdown-item">
+                  <span class="num">${escapeHTML(formatDateNumeric(conversion.date))}: ${escapeHTML(formatMoney(conversion.fromAmount, conversion.fromCurrency, supported))} → ${escapeHTML(formatMoney(conversion.toAmount, conversion.toCurrency, supported))}</span>
+                  <span class="text-muted num">1 USD = ${escapeHTML(formatNumber(conversion.exchangeRate, 4))} SYP</span>
+                </div>
+              `).join('')}
+            </div>`
+          : renderEmptyState({ title: 'لا توجد تحويلات في هذا الشهر' })
+        }
       </section>
 
       ${hasSeriesData || categoryBreakdown.length > 0 ? `
@@ -1135,8 +1131,7 @@ export function renderCurrenciesView(ctx) {
               </div>
               <div class="pos-rows">
                 <div class="pos-row"><span>الرصيد المتاح</span><span class="pos-val num ${p.availableBalance < 0 ? 'num-expense' : ''}">${escapeHTML(formatMoney(p.availableBalance, c.code, supported))}</span></div>
-                <div class="pos-row"><span>المدخرات</span><span class="pos-val num num-saving">${escapeHTML(formatMoney(p.savingsBalance, c.code, supported))}</span></div>
-                <div class="pos-row subtotal"><span>إجمالي الأموال</span><span class="pos-val num">${escapeHTML(formatMoney(p.totalFunds, c.code, supported))}</span></div>
+                <div class="pos-row subtotal"><span>الرصيد النقدي</span><span class="pos-val num">${escapeHTML(formatMoney(p.totalFunds, c.code, supported))}</span></div>
                 <div class="pos-row"><span>ديون لي</span><span class="pos-val num num-income">${escapeHTML(formatMoney(p.debtsOwedToMe, c.code, supported))}</span></div>
                 <div class="pos-row"><span>ديون عليّ</span><span class="pos-val num num-expense">${escapeHTML(formatMoney(p.debtsOwe, c.code, supported))}</span></div>
                 <div class="pos-row total"><span>صافي الوضع المالي</span><span class="pos-val num ${p.netFinancialPosition < 0 ? 'num-expense' : 'num-accent'}">${escapeHTML(formatMoney(p.netFinancialPosition, c.code, supported))}</span></div>
@@ -1215,7 +1210,7 @@ function renderManagedSectionHTML({ title, kind, items, statusFilter, getUsageCo
 }
 
 export function renderSettingsView(ctx) {
-  const { state, firebaseStatus, repo, preImportBackup, preMigrationBackup, legacyInfo, legacyBackupSaved } = ctx;
+  const { state, firebaseStatus, repo, preImportBackup, preMigrationBackup, preFinancialV4Backup, legacyInfo, legacyBackupSaved } = ctx;
   const isFirebaseReady = firebaseStatus.mode === 'firebase-ready';
   const currentUser = firebaseStatus.user;
 
@@ -1257,10 +1252,10 @@ export function renderSettingsView(ctx) {
       <section class="card">
         <div class="card-head">
           <h2 class="card-title">تحويل فعلي بين العملات</h2>
-          <span class="kicker">ينقل الرصيد ولا يتأثر سعر الصرف للعملة المحولة</span>
+          <span class="kicker">سعر العملية يحسب من المبلغين ولا يتغير مع سعر التقييم العام</span>
         </div>
-        ${state.settings.exchangeRateUsdToSyp
-          ? `<form id="currencyConversionForm" class="form-grid" novalidate>
+        <form id="currencyConversionForm" class="form-grid" novalidate>
+              <input type="hidden" name="conversionId" value="">
               <div class="field-group">
                 <label class="field-label" for="conversionFrom">من</label>
                 <select class="select" id="conversionFrom" name="fromCurrency">
@@ -1276,12 +1271,19 @@ export function renderSettingsView(ctx) {
                 </select>
               </div>
               <div class="field-group">
-                <label class="field-label" for="conversionAmount">المبلغ بالعملة المصدر</label>
-                <input class="input num" id="conversionAmount" name="amount" type="text" inputmode="decimal" placeholder="100000" required>
+                <label class="field-label" for="conversionFromAmount">المبلغ المدفوع</label>
+                <input class="input num" id="conversionFromAmount" name="fromAmount" type="text" inputmode="decimal" placeholder="3000000" required>
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="conversionToAmount">المبلغ المستلم</label>
+                <input class="input num" id="conversionToAmount" name="toAmount" type="text" inputmode="decimal" placeholder="200" required>
               </div>
               <div class="field-group">
                 <label class="field-label" for="conversionDate">التاريخ</label>
                 <input class="input" id="conversionDate" name="date" type="date" value="${escapeHTML(getTodayISO())}" required>
+              </div>
+              <div class="field-group form-full">
+                <span class="kicker" id="conversionRatePreview" aria-live="polite">سعر العملية: أدخل المبلغين</span>
               </div>
               <div class="field-group form-full">
                 <label class="field-label" for="conversionNote">ملاحظة</label>
@@ -1291,9 +1293,24 @@ export function renderSettingsView(ctx) {
                 <div class="field-error" id="currencyConversionError"></div>
                 <button type="submit" class="btn-primary">تنفيذ التحويل</button>
               </div>
-            </form>`
-          : `<p class="muted">حدد سعر الصرف أولاً لتنفيذ التحويل بين SYP وUSD.</p>`
-        }
+            </form>
+
+        <div class="breakdown-list" style="margin-top:16px;">
+          ${(state.currency_conversions || []).slice().sort((a, b) => b.date.localeCompare(a.date)).map((conversion) => `
+            <div class="breakdown-item">
+              <span>
+                <strong class="num">${escapeHTML(conversion.fromAmount)} ${escapeHTML(conversion.fromCurrency)}</strong>
+                ← <strong class="num">${escapeHTML(conversion.toAmount)} ${escapeHTML(conversion.toCurrency)}</strong>
+                <span class="text-muted num">${escapeHTML(formatDateNumeric(conversion.date))} · 1 USD = ${escapeHTML(formatNumber(conversion.exchangeRate, 4))} SYP</span>
+                ${conversion.note ? `<span class="text-muted">${escapeHTML(conversion.note)}</span>` : ''}
+              </span>
+              <span style="display:flex;gap:8px;">
+                <button type="button" class="text-link" data-edit-currency-conversion="${escapeHTML(conversion.id)}">تعديل</button>
+                <button type="button" class="text-link btn-link-danger" data-delete-currency-conversion="${escapeHTML(conversion.id)}">حذف</button>
+              </span>
+            </div>
+          `).join('') || `<p class="muted">لا توجد تحويلات عملة مسجلة.</p>`}
+        </div>
       </section>
 
       <div class="two-col-grid">
@@ -1346,6 +1363,12 @@ export function renderSettingsView(ctx) {
             <div class="pos-row" style="font-size:0.84rem;">
               <span class="text-secondary">نسخة قبل الترقية <span class="num">${escapeHTML(formatDateNumeric(preMigrationBackup.savedAt))}</span></span>
               <button type="button" class="text-link" id="restorePreMigrationBtn">استعادة</button>
+            </div>
+          ` : ''}
+          ${preFinancialV4Backup ? `
+            <div class="pos-row" style="font-size:0.84rem;">
+              <span class="text-secondary">نسخة ما قبل التصحيح (السجلات القديمة محفوظة دون تعديل) <span class="num">${escapeHTML(formatDateNumeric(preFinancialV4Backup.savedAt))}</span></span>
+              <button type="button" class="text-link" id="restorePreFinancialV4Btn">استعادة</button>
             </div>
           ` : ''}
         </section>
