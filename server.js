@@ -53,7 +53,7 @@ app.get('/api/runtime-config', (_req, res) => {
   });
 });
 
-app.use(express.static(publicDir, { dotfiles: 'ignore', index: false }));
+app.use('/public', express.static(publicDir, { dotfiles: 'ignore', index: false }));
 
 app.get('/', (_req, res) => {
   res.sendFile(indexFile);
