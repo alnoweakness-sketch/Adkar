@@ -15,6 +15,11 @@ const MONTH_RE = /^(\d{4})-(\d{2})$/;
 const CURRENCY_CODE_RE = /^[A-Z]{3,5}$/;
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 
+function roundAmount(value, decimals) {
+  const factor = 10 ** decimals;
+  return Math.round((Number(value) + Number.EPSILON) * factor) / factor;
+}
+
 export function isValidISODate(value) {
   if (typeof value !== 'string') return false;
   const match = DATE_RE.exec(value.trim());
@@ -292,6 +297,69 @@ export function validateSavingInput(input, availableCurrencies = SUPPORTED_CURRE
       date,
       note
     }
+  };
+}
+
+export function validateCurrencyConversionInput(input, availableCurrencies = SUPPORTED_CURRENCY_CODES, exchangeRate = null) {
+  const fieldErrors = {};
+  const errors = [];
+  const addError = (field, message) => {
+    if (!fieldErrors[field]) fieldErrors[field] = message;
+    errors.push(message);
+  };
+
+  const codes = getCurrencyCodes(availableCurrencies);
+  const fromCurrency = typeof input?.fromCurrency === 'string' ? input.fromCurrency.trim().toUpperCase() : '';
+  const toCurrency = typeof input?.toCurrency === 'string' ? input.toCurrency.trim().toUpperCase() : '';
+
+  if (!SUPPORTED_CURRENCY_CODES.includes(fromCurrency) || (codes.length > 0 && !codes.includes(fromCurrency))) {
+    addError('fromCurrency', 'عملة التحويل المصدر غير صالحة');
+  }
+  if (!SUPPORTED_CURRENCY_CODES.includes(toCurrency) || (codes.length > 0 && !codes.includes(toCurrency))) {
+    addError('toCurrency', 'عملة التحويل المستهدف غير صالحة');
+  }
+  if (fromCurrency && toCurrency && fromCurrency === toCurrency) {
+    addError('toCurrency', 'يجب أن تكون عملتا التحويل مختلفتين');
+  }
+
+  const rate = Number(exchangeRate);
+  if (!Number.isFinite(rate) || rate <= 0) {
+    addError('exchangeRate', 'يرجى تحديد سعر الصرف قبل تنفيذ التحويل');
+  }
+
+  const fromMeta = getCurrencyEntry(fromCurrency, availableCurrencies);
+  const decimals = fromMeta?.decimals ?? (fromCurrency === 'SYP' ? 0 : 2);
+  const amountCheck = validateAmount(input?.amount, {
+    decimals,
+    strictDecimals: true,
+    currencyCode: fromCurrency
+  });
+  if (!amountCheck.valid) addError('amount', amountCheck.error);
+
+  const date = typeof input?.date === 'string' ? input.date.trim() : '';
+  if (!isValidISODate(date)) addError('date', 'يرجى إدخال تاريخ صحيح');
+
+  const note = typeof input?.note === 'string' ? input.note.trim() : '';
+  if (note.length > MAX_NOTE_LENGTH) addError('note', `يجب ألا تتجاوز الملاحظة ${MAX_NOTE_LENGTH} حرفاً`);
+
+  if (errors.length > 0) return { valid: false, errors, fieldErrors };
+
+  const toAmount = fromCurrency === 'SYP'
+    ? roundAmount(amountCheck.value / rate, 2)
+    : roundAmount(amountCheck.value * rate, 0);
+
+  return {
+    valid: true,
+    value: {
+      fromCurrency,
+      toCurrency,
+      fromAmount: amountCheck.value,
+      toAmount,
+      exchangeRate: rate,
+      date,
+      note
+    },
+    fieldErrors
   };
 }
 
@@ -634,6 +702,44 @@ export function validateBackupPayload(payload) {
     if (!SUPPORTED_CURRENCY_CODES.includes(check.value.currency)) {
       legacyCurrenciesFound.add(check.value.currency);
     }
+  }
+  if (errors.length > 0) return { valid: false, errors };
+
+  const conversions = Array.isArray(data.currency_conversions) ? data.currency_conversions : [];
+  if (data.currency_conversions !== undefined && !Array.isArray(data.currency_conversions)) {
+    return { valid: false, errors: ['قسم التحويلات بين العملات غير صالح'] };
+  }
+  const seenConversionIds = new Set();
+  for (let i = 0; i < conversions.length; i++) {
+    const conversion = conversions[i];
+    if (!conversion || typeof conversion !== 'object') {
+      errors.push(`التحويل رقم ${i + 1} غير صالح`);
+      break;
+    }
+    if (!conversion.id || !isValidId(conversion.id) || seenConversionIds.has(conversion.id)) {
+      errors.push(`معرّف التحويل رقم ${i + 1} غير صالح أو مكرر`);
+      break;
+    }
+    const check = validateCurrencyConversionInput(
+      {
+        fromCurrency: conversion.fromCurrency,
+        toCurrency: conversion.toCurrency,
+        amount: conversion.fromAmount,
+        date: conversion.date,
+        note: conversion.note
+      },
+      currencyList,
+      conversion.exchangeRate
+    );
+    if (!check.valid) {
+      errors.push(`التحويل رقم ${i + 1}: ${check.errors.join('، ')}`);
+      break;
+    }
+    if (check.value.toAmount !== Number(conversion.toAmount)) {
+      errors.push(`مبلغ التحويل المستهدف رقم ${i + 1} غير صحيح`);
+      break;
+    }
+    seenConversionIds.add(conversion.id);
   }
   if (errors.length > 0) return { valid: false, errors };
 

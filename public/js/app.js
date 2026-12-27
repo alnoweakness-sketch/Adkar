@@ -14,6 +14,7 @@ import { buildMonthlyReportSnapshot } from './core/finance.js';
 import {
   isValidMonthKey,
   validateAmount,
+  validateCurrencyConversionInput,
   validateDebtInput,
   validateDebtPaymentInput,
   validateExchangeRate,
@@ -879,6 +880,43 @@ class AdkarApp {
       return;
     }
 
+    if (e.target.id === 'currencyConversionForm') {
+      e.preventDefault();
+      if (!this.ensureWritable()) return;
+      const form = e.target;
+      const errorEl = document.getElementById('currencyConversionError');
+      if (errorEl) errorEl.textContent = '';
+
+      const check = validateCurrencyConversionInput(
+        {
+          fromCurrency: form.fromCurrency.value,
+          toCurrency: form.toCurrency.value,
+          amount: form.amount.value,
+          date: form.date.value,
+          note: form.note.value
+        },
+        this.state.currencies,
+        this.state.settings.exchangeRateUsdToSyp
+      );
+      if (!check.valid) {
+        if (errorEl) errorEl.textContent = check.errors.join('، ');
+        return;
+      }
+
+      const res = this.repo.addCurrencyConversion(this.state, check.value);
+      if (!res.ok) {
+        if (errorEl) errorEl.textContent = res.error;
+        return;
+      }
+
+      showToast(
+        `تم التحويل: ${check.value.fromAmount} ${check.value.fromCurrency} إلى ${check.value.toAmount} ${check.value.toCurrency}`,
+        'success'
+      );
+      this.render();
+      return;
+    }
+
     if (e.target.id !== 'settingsForm') return;
     e.preventDefault();
     if (!this.ensureWritable()) return;
@@ -984,7 +1022,7 @@ class AdkarApp {
         <form id="entryForm" class="form-grid" novalidate>
           <div class="field-group form-full" id="savingDirGroup" hidden>
             <div class="segmented segmented-entry two-up" id="savingDirSwitcher" role="tablist" aria-label="اتجاه حركة الادخار">
-              <button type="button" class="seg-btn${savingDirection === 'deposit' ? ' active' : ''}" data-saving-dir="deposit">تحويل للادخار</button>
+              <button type="button" class="seg-btn${savingDirection === 'deposit' ? ' active' : ''}" data-saving-dir="deposit">إيداع في هدف الادخار</button>
               <button type="button" class="seg-btn${savingDirection === 'withdraw' ? ' active' : ''}" data-saving-dir="withdraw">سحب من الادخار</button>
             </div>
           </div>
@@ -1058,7 +1096,7 @@ class AdkarApp {
           if (currentType === 'saving') {
             submitBtn.textContent = isEdit
               ? 'حفظ التعديل'
-              : (savingDirection === 'withdraw' ? 'تسجيل السحب' : 'حفظ التحويل');
+              : (savingDirection === 'withdraw' ? 'تسجيل السحب' : 'حفظ الإدخار');
           }
         };
 
@@ -1151,7 +1189,7 @@ class AdkarApp {
             } else {
               this.repo.addSaving(this.state, check.value);
               showToast(
-                check.value.direction === 'withdraw' ? 'تم تسجيل السحب من الادخار' : 'تم تسجيل التحويل للادخار',
+                check.value.direction === 'withdraw' ? 'تم تسجيل السحب من الادخار' : 'تم تسجيل الإيداع في هدف الادخار',
                 'success'
               );
             }

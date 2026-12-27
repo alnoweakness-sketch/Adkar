@@ -68,9 +68,9 @@ function finalizeBucket(bucket, decimals = 4) {
   bucket.savingsDeposits = roundMoney(bucket.savingsDeposits, decimals);
   bucket.savingsWithdrawals = roundMoney(bucket.savingsWithdrawals, decimals);
   bucket.savings = addExact(bucket.savingsDeposits, -bucket.savingsWithdrawals, decimals);
-  // Operational cash flow (strictly income - expenses; savings & debts excluded)
+  // Savings are part of net worth but do not reduce operational cash.
   bucket.netFlow = addExact(bucket.income, -bucket.expenses, decimals);
-  bucket.remainingAfterSavings = addExact(bucket.netFlow, -bucket.savings, decimals);
+  bucket.remainingAfterSavings = bucket.netFlow;
   return bucket;
 }
 
@@ -158,8 +158,8 @@ export function aggregateByCurrency(transactions = [], savingsEntries = [], { mo
  * Rules:
  * - Income:               +availableBalance
  * - Expense:              -availableBalance
- * - Saving deposit:       -availableBalance, +savingsBalance (totalFunds unchanged)
- * - Saving withdrawal:    +availableBalance, -savingsBalance (totalFunds unchanged)
+ * - Saving deposit:       +savingsBalance, +netFinancialPosition (cash remains available)
+ * - Saving withdrawal:    -savingsBalance, -netFinancialPosition (cash remains available)
  * - Debt I owe (new cash):-nothing on income; +availableBalance, +debtsOwe
  * - Debt I owe (old):     +debtsOwe only (availableBalance unchanged)
  * - Debt I owe payment:   -availableBalance, -debtsOwe (not counted as expense)
@@ -186,6 +186,8 @@ export function calculateFinancialPosition(state, currency, knownCurrencies = []
   let debtRecoveredIn = 0;   // payments received on debts owed to me
   let debtsOwe = 0;
   let debtsOwedToMe = 0;
+  let conversionSourceOut = 0;
+  let conversionTargetIn = 0;
 
   for (const tx of state?.transactions || []) {
     if (String(tx?.currency || '').toUpperCase() !== code) continue;
@@ -202,6 +204,15 @@ export function calculateFinancialPosition(state, currency, knownCurrencies = []
       totalSavingsWithdrawals = addExact(totalSavingsWithdrawals, sv.amount, dec);
     } else {
       totalSavingsDeposits = addExact(totalSavingsDeposits, sv.amount, dec);
+    }
+  }
+
+  for (const conversion of state?.currency_conversions || []) {
+    if (String(conversion?.fromCurrency || '').toUpperCase() === code) {
+      conversionSourceOut = addExact(conversionSourceOut, conversion.fromAmount, dec);
+    }
+    if (String(conversion?.toCurrency || '').toUpperCase() === code) {
+      conversionTargetIn = addExact(conversionTargetIn, conversion.toAmount, dec);
     }
   }
 
@@ -239,12 +250,12 @@ export function calculateFinancialPosition(state, currency, knownCurrencies = []
   let availableBalance = 0;
   availableBalance = addExact(availableBalance, totalIncome, dec);
   availableBalance = addExact(availableBalance, -totalExpenses, dec);
-  availableBalance = addExact(availableBalance, -totalSavingsDeposits, dec);
-  availableBalance = addExact(availableBalance, totalSavingsWithdrawals, dec);
   availableBalance = addExact(availableBalance, debtCashIn, dec);
   availableBalance = addExact(availableBalance, -debtCashOut, dec);
   availableBalance = addExact(availableBalance, -debtRepaidOut, dec);
   availableBalance = addExact(availableBalance, debtRecoveredIn, dec);
+  availableBalance = addExact(availableBalance, -conversionSourceOut, dec);
+  availableBalance = addExact(availableBalance, conversionTargetIn, dec);
   availableBalance = roundMoney(availableBalance, dec);
 
   const totalFunds = roundMoney(addExact(availableBalance, savingsBalance, dec), dec);
@@ -340,25 +351,43 @@ export function calculateMonthlySavingsGoalProgress(
   monthKey,
   goalAmount = DEFAULT_MONTHLY_SAVINGS_GOAL,
   goalCurrency = BASE_SAVINGS_CURRENCY,
-  knownCurrencies = []
+  knownCurrencies = [],
+  exchangeRateUsdToSyp = undefined
 ) {
   const decimalsMap = buildDecimalsMap(knownCurrencies);
   const currency = String(goalCurrency || BASE_SAVINGS_CURRENCY).toUpperCase();
   const dec = getDecimalsFor(currency, decimalsMap);
   const target = Number(goalAmount) > 0 ? roundMoney(goalAmount, dec) : DEFAULT_MONTHLY_SAVINGS_GOAL;
   const bounds = getMonthBounds(monthKey);
+  const rawRate = exchangeRateUsdToSyp === undefined
+    ? undefined
+    : exchangeRateUsdToSyp;
+  const parsedRate = rawRate === null || rawRate === undefined || rawRate === '' ? NaN : Number(rawRate);
+  const hasRate = Number.isFinite(parsedRate) && parsedRate > 0;
+
+  const toGoalCurrency = (amount, entryCurrency) => {
+    const value = Number(amount) || 0;
+    const code = String(entryCurrency || '').toUpperCase();
+    if (code === currency) return value;
+    if (!hasRate) return 0;
+    if (currency === 'SYP' && code === 'USD') return value * parsedRate;
+    if (currency === 'USD' && code === 'SYP') return value / parsedRate;
+    return 0;
+  };
 
   let deposits = 0;
   let withdrawals = 0;
   let entryCount = 0;
 
   for (const entry of savingsEntries) {
-    if (String(entry.currency).toUpperCase() !== currency) continue;
+    const entryCurrency = String(entry.currency || '').toUpperCase();
     if (entry.date >= bounds.start && entry.date <= bounds.end) {
+      const goalAmountForEntry = toGoalCurrency(entry.amount, entryCurrency);
+      if (goalAmountForEntry === 0 && entryCurrency !== currency) continue;
       if (normalizeSavingDirection(entry) === SAVING_DIRECTIONS.WITHDRAW) {
-        withdrawals = addExact(withdrawals, entry.amount, dec);
+        withdrawals = addExact(withdrawals, goalAmountForEntry, dec);
       } else {
-        deposits = addExact(deposits, entry.amount, dec);
+        deposits = addExact(deposits, goalAmountForEntry, dec);
       }
       entryCount += 1;
     }
@@ -465,7 +494,7 @@ export function buildRecentActivity(transactions = [], savingsEntries = [], opti
           amount: sv.amount,
           currency: sv.currency,
           date: sv.date,
-          label: dir === SAVING_DIRECTIONS.WITHDRAW ? 'سحب من الادخار' : 'تحويل للادخار',
+          label: dir === SAVING_DIRECTIONS.WITHDRAW ? 'سحب من الادخار' : 'إيداع في هدف الادخار',
           note: sv.note || '',
           createdAt: sv.createdAt || sv.date
         };
@@ -518,6 +547,8 @@ export function buildRecentActivity(transactions = [], savingsEntries = [], opti
 
 export function buildMonthlyReportSnapshot(state, monthKey) {
   const currencies = state?.currencies || [];
+  const exchangeRateRaw = Number(state?.settings?.exchangeRateUsdToSyp);
+  const exchangeRateUsdToSyp = Number.isFinite(exchangeRateRaw) && exchangeRateRaw > 0 ? exchangeRateRaw : null;
   const byCurrency = aggregateByCurrency(state?.transactions || [], state?.savings_entries || [], {
     monthKey,
     knownCurrencies: currencies
@@ -528,11 +559,10 @@ export function buildMonthlyReportSnapshot(state, monthKey) {
     monthKey,
     state?.settings?.monthlySavingsGoal ?? DEFAULT_MONTHLY_SAVINGS_GOAL,
     state?.settings?.baseCurrency ?? BASE_SAVINGS_CURRENCY,
-    currencies
+    currencies,
+    exchangeRateUsdToSyp
   );
 
-  const exchangeRateRaw = Number(state?.settings?.exchangeRateUsdToSyp);
-  const exchangeRateUsdToSyp = Number.isFinite(exchangeRateRaw) && exchangeRateRaw > 0 ? exchangeRateRaw : null;
   const exchangeRateUpdatedAt = exchangeRateUsdToSyp ? (state?.settings?.exchangeRateUpdatedAt || null) : null;
   const unifiedNetWorth = calculateUnifiedNetWorthUSD(state, exchangeRateUsdToSyp);
 

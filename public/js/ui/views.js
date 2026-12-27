@@ -22,7 +22,8 @@ import {
   formatMoney,
   formatMonthLabel,
   formatNumber,
-  getCurrencyMeta
+  getCurrencyMeta,
+  getTodayISO
 } from '../core/format.js';
 import { buildOptionsHTML, renderEmptyState } from './components.js';
 import { renderCategoryDoughnutChart, renderMonthlyComparisonChart } from './charts.js';
@@ -144,7 +145,7 @@ function getActivityPresentation(item) {
     case 'expense':
       return { typeLabel: 'مصروف', cls: 'num-expense', iconTone: 'expense', iconSvg: '<path d="M12 5v14M19 12l-7 7-7-7"/>', signedVal: -item.amount, showSign: true };
     case 'saving':
-      return { typeLabel: 'تحويل للادخار', cls: 'num-saving', iconTone: 'saving', iconSvg: '<path d="M12 21a9 9 0 1 0-9-9 9 9 0 0 0 9 9Z"/><path d="M12 7v5l3 2"/>', signedVal: item.amount, showSign: false };
+      return { typeLabel: 'إيداع في هدف الادخار', cls: 'num-saving', iconTone: 'saving', iconSvg: '<path d="M12 21a9 9 0 1 0-9-9 9 9 0 0 0 9 9Z"/><path d="M12 7v5l3 2"/>', signedVal: item.amount, showSign: false };
     case 'saving_withdraw':
       return { typeLabel: 'سحب من الادخار', cls: 'num-accent', iconTone: 'accent', iconSvg: '<path d="M12 21a9 9 0 1 0-9-9 9 9 0 0 0 9 9Z"/><path d="M9 12h6"/>', signedVal: item.amount, showSign: false };
     case 'debt_owe':
@@ -190,7 +191,8 @@ export function renderDashboardView(ctx) {
     activeMonth,
     state.settings.monthlySavingsGoal,
     'SYP',
-    supported
+    supported,
+    state.settings.exchangeRateUsdToSyp
   );
 
   const recent = buildRecentActivity(
@@ -620,7 +622,7 @@ export function filterAndSortSavings(state, activeMonth, f) {
     .filter((sv) => {
       if (!q) return true;
       const dateDisp = formatDateNumeric(sv.date);
-      const dirText = normalizeSavingDirection(sv) === SAVING_DIRECTIONS.WITHDRAW ? 'سحب' : 'إيداع تحويل';
+      const dirText = normalizeSavingDirection(sv) === SAVING_DIRECTIONS.WITHDRAW ? 'سحب' : 'إيداع هدف';
       return String(sv.note || '').toLowerCase().includes(q) || dirText.includes(q) || String(sv.currency).toLowerCase().includes(q) || dateDisp.includes(q) || String(sv.date).includes(q) || String(sv.amount).includes(q);
     })
     .sort((a, b) => compareRecords(a, b, f.sort));
@@ -640,7 +642,7 @@ export function renderSavingsListContent(state, activeMonth, f) {
             <button type="button" class="tx-row tx-row-icon" data-edit-saving="${escapeHTML(sv.id)}">
               ${renderTonalIcon(isWithdraw ? 'accent' : 'saving', isWithdraw ? '<path d="M12 21a9 9 0 1 0-9-9 9 9 0 0 0 9 9Z"/><path d="M9 12h6"/>' : '<path d="M12 21a9 9 0 1 0-9-9 9 9 0 0 0 9 9Z"/><path d="M12 7v5l3 2"/>')}
               <div class="r-main">
-                <span class="r-label">${isWithdraw ? 'سحب من الادخار' : 'تحويل للادخار'}</span>
+                <span class="r-label">${isWithdraw ? 'سحب من الادخار' : 'إيداع في هدف الادخار'}</span>
                 <span class="r-sub"><span class="num">${escapeHTML(formatDateNumeric(sv.date))}</span>${sv.note ? ` · ${escapeHTML(sv.note)}` : ''}</span>
               </div>
               <div class="r-amount-col">
@@ -670,7 +672,8 @@ export function renderSavingsView(ctx) {
     activeMonth,
     state.settings.monthlySavingsGoal,
     'SYP',
-    supported
+    supported,
+    state.settings.exchangeRateUsdToSyp
   );
   const content = renderSavingsListContent(state, activeMonth, f);
 
@@ -908,7 +911,8 @@ export function renderReportsView(ctx) {
     activeMonth,
     state.settings.monthlySavingsGoal,
     'SYP',
-    supported
+    supported,
+    state.settings.exchangeRateUsdToSyp
   );
   const hasSeriesData = series.some((s) => s.income > 0 || s.expenses > 0 || Math.abs(s.savings) > 0);
   const savedSnapshots = Object.values(state.monthly_reports || {}).sort((a, b) => b.month.localeCompare(a.month));
@@ -1248,6 +1252,48 @@ export function renderSettingsView(ctx) {
           <button type="submit" class="btn-primary btn-sm">حفظ السعر</button>
         </form>
         <div class="field-error" id="settingExchangeRateError" style="margin-top:6px;"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2 class="card-title">تحويل فعلي بين العملات</h2>
+          <span class="kicker">ينقل الرصيد ولا يتأثر سعر الصرف للعملة المحولة</span>
+        </div>
+        ${state.settings.exchangeRateUsdToSyp
+          ? `<form id="currencyConversionForm" class="form-grid" novalidate>
+              <div class="field-group">
+                <label class="field-label" for="conversionFrom">من</label>
+                <select class="select" id="conversionFrom" name="fromCurrency">
+                  <option value="SYP">SYP - ليرة سورية</option>
+                  <option value="USD">USD - دولار أمريكي</option>
+                </select>
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="conversionTo">إلى</label>
+                <select class="select" id="conversionTo" name="toCurrency">
+                  <option value="USD">USD - دولار أمريكي</option>
+                  <option value="SYP">SYP - ليرة سورية</option>
+                </select>
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="conversionAmount">المبلغ بالعملة المصدر</label>
+                <input class="input num" id="conversionAmount" name="amount" type="text" inputmode="decimal" placeholder="100000" required>
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="conversionDate">التاريخ</label>
+                <input class="input" id="conversionDate" name="date" type="date" value="${escapeHTML(getTodayISO())}" required>
+              </div>
+              <div class="field-group form-full">
+                <label class="field-label" for="conversionNote">ملاحظة</label>
+                <input class="input" id="conversionNote" name="note" maxlength="500" placeholder="تحويل نقدي فعلي">
+              </div>
+              <div class="field-group form-full">
+                <div class="field-error" id="currencyConversionError"></div>
+                <button type="submit" class="btn-primary">تنفيذ التحويل</button>
+              </div>
+            </form>`
+          : `<p class="muted">حدد سعر الصرف أولاً لتنفيذ التحويل بين SYP وUSD.</p>`
+        }
       </section>
 
       <div class="two-col-grid">

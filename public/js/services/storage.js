@@ -13,6 +13,7 @@ import {
 } from '../config/constants.js';
 import { getDebtPaidAmount } from '../core/debts.js';
 import { generateId } from '../core/format.js';
+import { calculateFinancialPosition } from '../core/finance.js';
 
 export function getCanonicalCurrencies() {
   return INITIAL_CURRENCIES.map((c) => ({ ...c, active: true }));
@@ -74,6 +75,7 @@ export function createInitialUserData(userId = DEFAULT_USER_ID) {
     income_sources: INITIAL_INCOME_SOURCES.map((s) => ({ ...s, active: true, createdAt: now })),
     transactions: [],
     savings_entries: [],
+    currency_conversions: [],
     debts: [],
     monthly_reports: {}
   };
@@ -139,6 +141,23 @@ function normalizeUserData(raw) {
       }))
     : [];
 
+  const currency_conversions = Array.isArray(raw.currency_conversions)
+    ? raw.currency_conversions
+        .filter((conversion) => conversion && ['SYP', 'USD'].includes(String(conversion.fromCurrency || '').toUpperCase()))
+        .map((conversion) => ({
+          id: conversion.id || generateId('conv'),
+          fromCurrency: String(conversion.fromCurrency || '').toUpperCase(),
+          toCurrency: String(conversion.toCurrency || '').toUpperCase(),
+          fromAmount: Number(conversion.fromAmount) || 0,
+          toAmount: Number(conversion.toAmount) || 0,
+          exchangeRate: Number(conversion.exchangeRate) || null,
+          date: String(conversion.date || '').trim(),
+          note: typeof conversion.note === 'string' ? conversion.note : '',
+          createdAt: conversion.createdAt || createdAtBase,
+          updatedAt: conversion.updatedAt || conversion.createdAt || createdAtBase
+        }))
+    : [];
+
   const debts = Array.isArray(raw.debts)
     ? raw.debts.map((d) => ({
         id: d.id || generateId('dbt'),
@@ -192,6 +211,7 @@ function normalizeUserData(raw) {
     income_sources,
     transactions: Array.isArray(raw.transactions) ? raw.transactions : [],
     savings_entries,
+    currency_conversions,
     debts,
     monthly_reports: raw.monthly_reports && typeof raw.monthly_reports === 'object' && !Array.isArray(raw.monthly_reports) ? raw.monthly_reports : {}
   };
@@ -500,7 +520,7 @@ export class LocalStorageRepository {
     return true;
   }
 
-  // ---- Savings Transfers (deposit / withdraw) ----
+  // ---- Savings goal entries (deposit / withdraw) ----
   addSaving(state, input) {
     const now = new Date().toISOString();
     const record = {
@@ -517,6 +537,40 @@ export class LocalStorageRepository {
     this.rememberLastCurrency(state, 'saving', record.currency);
     this.save(state);
     return record;
+  }
+
+  addCurrencyConversion(state, input) {
+    if (!Array.isArray(state.currency_conversions)) state.currency_conversions = [];
+    const position = calculateFinancialPosition(state, input.fromCurrency, state.currencies);
+    if (position.availableBalance + 1e-9 < input.fromAmount) {
+      return { ok: false, error: 'الرصيد المتاح بالعملة المصدر غير كافٍ للتحويل' };
+    }
+
+    const now = new Date().toISOString();
+    const record = {
+      id: generateId('conv'),
+      fromCurrency: input.fromCurrency,
+      toCurrency: input.toCurrency,
+      fromAmount: Number(input.fromAmount),
+      toAmount: Number(input.toAmount),
+      exchangeRate: Number(input.exchangeRate),
+      date: input.date,
+      note: input.note || '',
+      createdAt: now,
+      updatedAt: now
+    };
+    state.currency_conversions.push(record);
+    this.save(state);
+    return { ok: true, record };
+  }
+
+  deleteCurrencyConversion(state, id) {
+    if (!Array.isArray(state.currency_conversions)) return null;
+    const idx = state.currency_conversions.findIndex((conversion) => conversion.id === id);
+    if (idx === -1) return null;
+    const [removed] = state.currency_conversions.splice(idx, 1);
+    this.save(state);
+    return removed;
   }
 
   updateSaving(state, id, patch) {

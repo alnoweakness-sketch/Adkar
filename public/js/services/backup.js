@@ -15,6 +15,7 @@ export function buildJSONBackupPayload(state) {
       income_sources: state.income_sources,
       transactions: state.transactions,
       savings_entries: state.savings_entries,
+      currency_conversions: state.currency_conversions || [],
       debts: state.debts || [],
       monthly_reports: state.monthly_reports || {}
     }
@@ -40,13 +41,25 @@ export function buildCSVContent(state) {
   for (const sv of state.savings_entries || []) {
     const isWithdraw = sv.direction === 'withdraw';
     rows.push([
-      isWithdraw ? 'سحب من الادخار' : 'تحويل للادخار',
+      isWithdraw ? 'سحب من الادخار' : 'إيداع في هدف الادخار',
       sv.date,
       sv.amount,
       sv.currency,
       'هدف الادخار',
       sv.note || '',
       sv.id
+    ]);
+  }
+
+  for (const conversion of state.currency_conversions || []) {
+    rows.push([
+      'تحويل عملة فعلي',
+      conversion.date,
+      conversion.fromAmount,
+      conversion.fromCurrency,
+      `إلى ${conversion.toAmount} ${conversion.toCurrency}`,
+      `${conversion.note || ''} · سعر الصرف: ${conversion.exchangeRate}`,
+      conversion.id
     ]);
   }
 
