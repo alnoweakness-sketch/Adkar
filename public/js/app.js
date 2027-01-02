@@ -19,6 +19,7 @@ import {
   validateDebtPaymentInput,
   validateExchangeRate,
   validateNamedItem,
+  validateOpeningBalanceInput,
   validateSavingInput,
   validateTransactionInput
 } from './core/validation.js';
@@ -29,7 +30,7 @@ import {
   downloadLegacyBackup,
   parseAndValidateBackupFile
 } from './services/backup.js';
-import { FirebaseAdapter } from './services/firebase-adapter.js';
+import { FirebaseAdapter, mergeCloudState } from './services/firebase-adapter.js';
 import {
   buildOptionsHTML,
   closeModal,
@@ -100,8 +101,8 @@ class AdkarApp {
     this.dashboardActivityScope = 'month';
     this.firebaseStatus = { mode: 'local', user: null };
     this.filters = {
-      income: { search: '', currency: 'ALL', label: 'ALL', scope: 'month', sort: 'date_desc' },
-      expenses: { search: '', currency: 'ALL', label: 'ALL', scope: 'month', sort: 'date_desc' },
+      income: { search: '', currency: 'ALL', label: 'ALL', scope: 'month', sort: 'date_desc', status: 'ALL' },
+      expenses: { search: '', currency: 'ALL', label: 'ALL', scope: 'month', sort: 'date_desc', status: 'ALL' },
       savings: { search: '', currency: 'ALL', scope: 'month', sort: 'date_desc' },
       debts: { search: '', direction: 'ALL', currency: 'ALL', status: 'ALL' }
     };
@@ -617,6 +618,85 @@ class AdkarApp {
       return;
     }
 
+    const confirmPlannedBtn = e.target.closest('[data-confirm-planned]');
+    if (confirmPlannedBtn) {
+      if (!this.ensureWritable()) return;
+      const res = this.repo.confirmPlannedTransaction(this.state, confirmPlannedBtn.dataset.confirmPlanned);
+      if (!res.ok) { showToast(res.error || 'تعذّر تأكيد التنفيذ', 'error'); return; }
+      showToast('تم تأكيد تنفيذ الحركة المخططة', 'success');
+      this.render();
+      return;
+    }
+
+    const closeMonthBtn = e.target.closest('[data-close-month]');
+    if (closeMonthBtn) {
+      if (!this.ensureWritable()) return;
+      const monthKey = closeMonthBtn.dataset.closeMonth;
+      openConfirmModal({
+        title: 'إغلاق الشهر وترحيل الادخار',
+        message: `سيتم تجميد هدف ونتائج ${formatMonthLabel(monthKey)}، وإنشاء التقرير الشهري، وترحيل صافي ادخار الشهر إلى صافي الثروة. لن يتغير الرصيد المتاح. لا يمكن التراجع إلا بإعادة فتح الشهر. متابعة؟`,
+        confirmLabel: 'إغلاق وترحيل',
+        onConfirm: () => {
+          const res = this.repo.closeMonth(this.state, monthKey);
+          if (!res.ok) { showToast(res.error || 'تعذّر إغلاق الشهر', 'error', 5500); this.render(); return; }
+          showToast(res.alreadyClosed ? 'الشهر مغلق مسبقاً؛ لم يتم إنشاء ترحيل مكرر' : 'تم إغلاق الشهر وترحيل الادخار بنجاح', 'success');
+          this.render();
+        }
+      });
+      return;
+    }
+
+    const reopenMonthBtn = e.target.closest('[data-reopen-month]');
+    if (reopenMonthBtn) {
+      if (!this.ensureWritable()) return;
+      const monthKey = reopenMonthBtn.dataset.reopenMonth;
+      openConfirmModal({
+        title: 'إعادة فتح الشهر',
+        message: `إعادة فتح ${formatMonthLabel(monthKey)} ستزيل أثر ترحيل ادخاره من صافي الثروة وتحذف تقريره المجمّد، مع حفظ سجل تدقيق. الرصيد المتاح لن يتغير. متابعة؟`,
+        confirmLabel: 'إعادة الفتح',
+        danger: true,
+        onConfirm: () => {
+          const res = this.repo.reopenMonth(this.state, monthKey);
+          if (!res.ok) { showToast(res.error || 'تعذّرت إعادة فتح الشهر', 'error', 5500); this.render(); return; }
+          showToast('تمت إعادة فتح الشهر', 'success');
+          this.render();
+        }
+      });
+      return;
+    }
+
+    const editOpeningBtn = e.target.closest('[data-edit-opening]');
+    if (editOpeningBtn) {
+      const ob = (this.state.opening_balances || []).find((x) => x.currency === editOpeningBtn.dataset.editOpening && x.active !== false);
+      const form = document.getElementById('openingBalanceForm');
+      if (ob && form) {
+        form.currency.value = ob.currency;
+        form.amount.value = ob.amount;
+        form.date.value = ob.date;
+        form.note.value = ob.note || '';
+        form.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+      return;
+    }
+
+    const deleteOpeningBtn = e.target.closest('[data-delete-opening]');
+    if (deleteOpeningBtn) {
+      if (!this.ensureWritable()) return;
+      const id = deleteOpeningBtn.dataset.deleteOpening;
+      openConfirmModal({
+        title: 'حذف الرصيد الافتتاحي',
+        message: 'سيتم حذف الرصيد الافتتاحي وتعديل الرصيد المتاح وفقاً لذلك. متابعة؟',
+        confirmLabel: 'حذف',
+        danger: true,
+        onConfirm: () => {
+          this.repo.deleteOpeningBalance(this.state, id);
+          showToast('تم حذف الرصيد الافتتاحي', 'success');
+          this.render();
+        }
+      });
+      return;
+    }
+
     const editConversionBtn = e.target.closest('[data-edit-currency-conversion]');
     if (editConversionBtn) {
       const conversion = (this.state.currency_conversions || []).find((item) => item.id === editConversionBtn.dataset.editCurrencyConversion);
@@ -940,6 +1020,14 @@ class AdkarApp {
       return;
     }
 
+    const statusSel = e.target.closest('[data-filter-status]');
+    if (statusSel) {
+      const key = statusSel.dataset.filterStatus;
+      if (this.filters[key]) this.filters[key].status = statusSel.value;
+      this.updateFilteredList(key);
+      return;
+    }
+
     const debtStatusSel = e.target.closest('[data-debt-filter-status]');
     if (debtStatusSel) {
       this.filters.debts.status = debtStatusSel.value;
@@ -955,6 +1043,48 @@ class AdkarApp {
   }
 
   handleViewSubmit(e) {
+    if (e.target.id === 'openingBalanceForm') {
+      e.preventDefault();
+      if (!this.ensureWritable()) return;
+      const form = e.target;
+      const errEl = document.getElementById('openingBalanceError');
+      if (errEl) errEl.textContent = '';
+      const check = validateOpeningBalanceInput(
+        { currency: form.currency.value, amount: form.amount.value, date: form.date.value, note: form.note.value },
+        this.state.currencies
+      );
+      if (!check.valid) {
+        if (errEl) errEl.textContent = check.errors.join('، ');
+        return;
+      }
+      const res = this.repo.upsertOpeningBalance(this.state, check.value);
+      showToast(res.created ? 'تم حفظ الرصيد الافتتاحي' : 'تم تحديث الرصيد الافتتاحي (مع سجل تدقيق)', 'success');
+      this.render();
+      return;
+    }
+
+    if (e.target.id === 'monthGoalForm') {
+      e.preventDefault();
+      if (!this.ensureWritable()) return;
+      const form = e.target;
+      const errEl = document.getElementById('monthGoalError');
+      if (errEl) errEl.textContent = '';
+      const check = validateAmount(form.goalAmount.value, { decimals: 0, strictDecimals: true, currencyCode: 'SYP' });
+      if (!check.valid) {
+        if (errEl) errEl.textContent = check.error;
+        return;
+      }
+      const res = this.repo.setSavingsGoalForMonth(this.state, this.activeMonth, check.value, 'SYP');
+      if (!res.ok) {
+        if (errEl) errEl.textContent = res.error;
+        showToast(res.error, 'error');
+        return;
+      }
+      showToast('تم حفظ هدف ادخار هذا الشهر', 'success');
+      this.render();
+      return;
+    }
+
     if (e.target.id === 'exchangeRateForm') {
       e.preventDefault();
       if (!this.ensureWritable()) return;
@@ -1159,6 +1289,13 @@ class AdkarApp {
             <textarea class="textarea" id="entryNote" name="note" maxlength="500" placeholder="تفاصيل مختصرة...">${escapeHTML(existing?.note || '')}</textarea>
             <div class="field-error" data-error-for="note"></div>
           </div>
+          <div class="field-group form-full" id="entryStatusGroup">
+            <label style="display:flex;gap:8px;align-items:center;cursor:pointer;">
+              <input type="checkbox" id="entryPlanned" name="planned" ${existing?.status === 'planned' ? 'checked' : ''}>
+              <span>حركة مخططة (لا تؤثر في الرصيد والتقارير حتى تأكيد التنفيذ)</span>
+            </label>
+            <div class="field-error" data-error-for="status"></div>
+          </div>
           <div class="form-actions form-full" style="justify-content:${isEdit ? 'space-between' : 'flex-end'};">
             ${isEdit ? '<button type="button" class="btn-ghost btn-link-danger" data-action="delete-current">حذف</button>' : ''}
             <div style="display:flex;gap:8px;">
@@ -1209,6 +1346,8 @@ class AdkarApp {
           root.querySelectorAll('[data-entry-type]').forEach((btn) => {
             btn.classList.toggle('active', btn.dataset.entryType === currentType);
           });
+          const statusGroup = root.querySelector('#entryStatusGroup');
+          if (statusGroup) statusGroup.hidden = currentType === 'saving';
 
           if (currentType === 'saving') {
             savingDirGroup.hidden = false;
@@ -1304,7 +1443,8 @@ class AdkarApp {
               amount: form.amount.value,
               currency: form.currency.value,
               date: form.date.value,
-              note: form.note.value
+              note: form.note.value,
+              status: form.planned?.checked ? 'planned' : 'executed'
             };
             if (currentType === 'income') payload.source = form.label.value;
             else payload.category = form.label.value;
@@ -1316,10 +1456,11 @@ class AdkarApp {
             }
             if (isEdit && editKind === 'transaction') {
               this.repo.updateTransaction(this.state, existing.id, check.value);
-              showToast('تم تحديث الحركة بنجاح', 'success');
+              showToast(check.value.status === 'planned' ? 'تم حفظ الحركة كمخططة' : 'تم تحديث الحركة بنجاح', 'success');
             } else {
               this.repo.addTransaction(this.state, check.value);
-              showToast(currentType === 'income' ? 'تم تسجيل الدخل بنجاح' : 'تم تسجيل المصروف بنجاح', 'success');
+              if (check.value.status === 'planned') showToast('تم تسجيل حركة مخططة (لا تؤثر في الرصيد حتى التنفيذ)', 'success');
+              else showToast(currentType === 'income' ? 'تم تسجيل الدخل بنجاح' : 'تم تسجيل المصروف بنجاح', 'success');
             }
           }
 
@@ -1901,14 +2042,29 @@ class AdkarApp {
   async handleCloudPull() {
     try {
       const cloudData = await this.firebase.pullStateFromCloud();
+      const collections = {
+        currencies: cloudData.currencies,
+        categories: cloudData.categories,
+        income_sources: cloudData.income_sources,
+        transactions: cloudData.transactions,
+        savings_entries: cloudData.savings_entries,
+        currency_conversions: cloudData.currency_conversions,
+        debts: cloudData.debts,
+        opening_balances: cloudData.opening_balances,
+        month_closures: cloudData.month_closures,
+        savings_goals: cloudData.savings_goals,
+        monthly_reports: cloudData.monthly_reports,
+        settings: cloudData.settings
+      };
+      const merged = mergeCloudState(this.state, collections, cloudData.sync_tombstones || []);
       openConfirmModal({
-        title: 'تأكيد استبدال البيانات من السحابة',
-        message: `تم جلب ${cloudData.transactions.length} حركة، ${cloudData.savings_entries.length} إدخال هدف، و${(cloudData.currency_conversions || []).length} تحويل عملة من السحابة. هل تريد استبدال بياناتك المحلية بها؟`,
-        confirmLabel: 'استبدال البيانات المحلية',
+        title: 'تأكيد دمج بيانات السحابة',
+        message: `تم جلب ${(cloudData.transactions || []).length} حركة، ${(cloudData.savings_entries || []).length} إدخال هدف، و${(cloudData.currency_conversions || []).length} تحويل عملة من السحابة. سيتم الدمج بأحدث تعديل لكل سجل دون حذف بياناتك المحلية الأحدث. متابعة؟`,
+        confirmLabel: 'دمج بيانات السحابة',
         onConfirm: () => {
-          this.state = this.repo.replaceAll(cloudData, { preserveBackup: true });
+          this.state = this.repo.replaceAll(merged, { preserveBackup: true });
           this.focusCurrency = 'SYP';
-          showToast('تم تحديث البيانات من السحابة', 'success');
+          showToast('تم دمج بيانات السحابة بأمان', 'success');
           this.render();
         }
       });

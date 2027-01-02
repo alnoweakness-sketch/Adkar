@@ -5,159 +5,728 @@
       "description": "Single-user settings, monthly savings target, and manual USD/SYP valuation rate.",
       "type": "object",
       "properties": {
-        "id": { "type": "string", "maxLength": 32, "pattern": "^profile$" },
-        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
-        "displayName": { "type": "string", "minLength": 1, "maxLength": 60 },
-        "baseCurrency": { "type": "string", "minLength": 3, "maxLength": 5, "pattern": "^[A-Z]{3,5}$" },
-        "monthlySavingsGoal": { "type": "number" },
-        "theme": { "type": "string", "enum": ["light", "dark"] },
-        "storageMode": { "type": "string", "enum": ["local", "firebase"] },
-        "exchangeRateUsdToSyp": { "type": ["number", "null"], "exclusiveMinimum": 0 },
-        "exchangeRateUpdatedAt": { "type": ["string", "null"], "format": "date-time" },
-        "lastCurrencies": { "type": "object" },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
+        "id": {
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^profile$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "baseCurrency": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 5,
+          "pattern": "^[A-Z]{3,5}$"
+        },
+        "monthlySavingsGoal": {
+          "type": "number"
+        },
+        "theme": {
+          "type": "string",
+          "enum": [
+            "light",
+            "dark"
+          ]
+        },
+        "storageMode": {
+          "type": "string",
+          "enum": [
+            "local",
+            "firebase"
+          ]
+        },
+        "exchangeRateUsdToSyp": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "exclusiveMinimum": 0
+        },
+        "exchangeRateUpdatedAt": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "lastCurrencies": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
       },
-      "required": ["id", "ownerUid", "displayName", "baseCurrency", "monthlySavingsGoal", "theme", "createdAt", "updatedAt"]
+      "required": [
+        "id",
+        "ownerUid",
+        "displayName",
+        "baseCurrency",
+        "monthlySavingsGoal",
+        "theme",
+        "createdAt",
+        "updatedAt"
+      ]
     },
     "Transaction": {
       "title": "Transaction",
       "description": "Independent income or expense record denominated in a single currency.",
       "type": "object",
       "properties": {
-        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
-        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
-        "type": { "type": "string", "enum": ["income", "expense"] },
-        "amount": { "type": "number" },
-        "currency": { "type": "string", "minLength": 3, "maxLength": 5, "pattern": "^[A-Z]{3,5}$" },
-        "date": { "type": "string", "format": "date", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
-        "source": { "type": "string", "maxLength": 60 },
-        "category": { "type": "string", "maxLength": 60 },
-        "note": { "type": "string", "maxLength": 500 },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "income",
+            "expense"
+          ]
+        },
+        "amount": {
+          "type": "number"
+        },
+        "currency": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 5,
+          "pattern": "^[A-Z]{3,5}$"
+        },
+        "date": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "source": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
       },
-      "required": ["id", "ownerUid", "type", "amount", "currency", "date", "note", "createdAt", "updatedAt"]
+      "required": [
+        "id",
+        "ownerUid",
+        "type",
+        "amount",
+        "currency",
+        "date",
+        "note",
+        "createdAt",
+        "updatedAt"
+      ]
     },
     "SavingEntry": {
       "title": "SavingEntry",
       "description": "Savings-goal progress only; never affects cash or net worth.",
       "type": "object",
       "properties": {
-        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
-        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
-        "amount": { "type": "number" },
-        "currency": { "type": "string", "minLength": 3, "maxLength": 5, "pattern": "^[A-Z]{3,5}$" },
-        "direction": { "type": "string", "enum": ["deposit", "withdraw"] },
-        "date": { "type": "string", "format": "date", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
-        "note": { "type": "string", "maxLength": 500 },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "amount": {
+          "type": "number"
+        },
+        "currency": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 5,
+          "pattern": "^[A-Z]{3,5}$"
+        },
+        "direction": {
+          "type": "string",
+          "enum": [
+            "deposit",
+            "withdraw"
+          ]
+        },
+        "date": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
       },
-      "required": ["id", "ownerUid", "amount", "currency", "date", "note", "createdAt", "updatedAt"]
+      "required": [
+        "id",
+        "ownerUid",
+        "amount",
+        "currency",
+        "date",
+        "note",
+        "createdAt",
+        "updatedAt"
+      ]
     },
     "CurrencyConversion": {
       "title": "CurrencyConversion",
       "description": "Real internal exchange transaction between SYP and USD with immutable transaction rate.",
       "type": "object",
       "properties": {
-        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
-        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
-        "fromCurrency": { "type": "string", "enum": ["SYP", "USD"] },
-        "toCurrency": { "type": "string", "enum": ["SYP", "USD"] },
-        "fromAmount": { "type": "number", "exclusiveMinimum": 0 },
-        "toAmount": { "type": "number", "exclusiveMinimum": 0 },
-        "exchangeRate": { "type": "number", "exclusiveMinimum": 0, "description": "SYP per USD at conversion time." },
-        "date": { "type": "string", "format": "date", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
-        "note": { "type": "string", "maxLength": 500 },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "fromCurrency": {
+          "type": "string",
+          "enum": [
+            "SYP",
+            "USD"
+          ]
+        },
+        "toCurrency": {
+          "type": "string",
+          "enum": [
+            "SYP",
+            "USD"
+          ]
+        },
+        "fromAmount": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "toAmount": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "exchangeRate": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "SYP per USD at conversion time."
+        },
+        "date": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
       },
-      "required": ["id", "ownerUid", "fromCurrency", "toCurrency", "fromAmount", "toAmount", "exchangeRate", "date", "note", "createdAt", "updatedAt"]
+      "required": [
+        "id",
+        "ownerUid",
+        "fromCurrency",
+        "toCurrency",
+        "fromAmount",
+        "toAmount",
+        "exchangeRate",
+        "date",
+        "note",
+        "createdAt",
+        "updatedAt"
+      ]
     },
     "Currency": {
       "title": "Currency",
       "description": "Supported currency definition kept strictly separate without automatic FX conversion.",
       "type": "object",
       "properties": {
-        "code": { "type": "string", "minLength": 3, "maxLength": 5, "pattern": "^[A-Z]{3,5}$" },
-        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
-        "name": { "type": "string", "minLength": 1, "maxLength": 60 },
-        "symbol": { "type": "string", "minLength": 1, "maxLength": 8 },
-        "decimals": { "type": "integer" },
-        "isDefault": { "type": "boolean" },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
+        "code": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 5,
+          "pattern": "^[A-Z]{3,5}$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "symbol": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8
+        },
+        "decimals": {
+          "type": "integer"
+        },
+        "isDefault": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
       },
-      "required": ["code", "ownerUid", "name", "symbol", "decimals", "isDefault", "createdAt"]
+      "required": [
+        "code",
+        "ownerUid",
+        "name",
+        "symbol",
+        "decimals",
+        "isDefault",
+        "createdAt"
+      ]
     },
     "NamedLookup": {
       "title": "NamedLookup",
       "description": "Expense category or income source lookup item.",
       "type": "object",
       "properties": {
-        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
-        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
-        "name": { "type": "string", "minLength": 1, "maxLength": 60 },
-        "isDefault": { "type": "boolean" },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "isDefault": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
       },
-      "required": ["id", "ownerUid", "name", "isDefault", "createdAt"]
+      "required": [
+        "id",
+        "ownerUid",
+        "name",
+        "isDefault",
+        "createdAt"
+      ]
     },
     "MonthlyReport": {
       "title": "MonthlyReport",
       "description": "Immutable or regenerated monthly report snapshot keyed by YYYY-MM.",
       "type": "object",
       "properties": {
-        "id": { "type": "string", "maxLength": 7, "pattern": "^\\d{4}-\\d{2}$" },
-        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
-        "month": { "type": "string", "maxLength": 7, "pattern": "^\\d{4}-\\d{2}$" },
-        "savingsGoal": { "type": "number" },
-        "byCurrency": { "type": "object" },
-        "positionsByCurrency": { "type": "object" },
-        "exchangeRateUsdToSyp": { "type": ["number", "null"], "exclusiveMinimum": 0 },
-        "exchangeRateUpdatedAt": { "type": ["string", "null"], "format": "date-time" },
-        "unifiedNetWorth": { "type": "object" },
-        "currencyConversions": { "type": "array", "items": { "type": "object" } },
-        "goalProgress": { "type": "object" },
-        "generatedAt": { "type": "string", "format": "date-time" }
+        "id": {
+          "type": "string",
+          "maxLength": 7,
+          "pattern": "^\\d{4}-\\d{2}$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "month": {
+          "type": "string",
+          "maxLength": 7,
+          "pattern": "^\\d{4}-\\d{2}$"
+        },
+        "savingsGoal": {
+          "type": "number"
+        },
+        "byCurrency": {
+          "type": "object"
+        },
+        "positionsByCurrency": {
+          "type": "object"
+        },
+        "exchangeRateUsdToSyp": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "exclusiveMinimum": 0
+        },
+        "exchangeRateUpdatedAt": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "unifiedNetWorth": {
+          "type": "object"
+        },
+        "currencyConversions": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "goalProgress": {
+          "type": "object"
+        },
+        "generatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
       },
-      "required": ["id", "ownerUid", "month", "savingsGoal", "byCurrency", "goalProgress", "generatedAt"]
+      "required": [
+        "id",
+        "ownerUid",
+        "month",
+        "savingsGoal",
+        "byCurrency",
+        "goalProgress",
+        "generatedAt"
+      ]
+    },
+    "Debt": {
+      "title": "Debt",
+      "description": "Debt owed by/to user with embedded payments; affectsBalance flags explicit cash impact.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "ownerUid": {
+          "type": "string"
+        },
+        "personName": {
+          "type": "string"
+        },
+        "direction": {
+          "type": "string",
+          "enum": [
+            "owe",
+            "owed_to_me"
+          ]
+        },
+        "affectsBalance": {
+          "type": "boolean"
+        },
+        "amount": {
+          "type": "number"
+        },
+        "currency": {
+          "type": "string"
+        },
+        "date": {
+          "type": "string"
+        },
+        "dueDate": {
+          "type": "string"
+        },
+        "note": {
+          "type": "string"
+        },
+        "payments": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "personName",
+        "direction",
+        "amount",
+        "currency",
+        "date",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OpeningBalance": {
+      "title": "OpeningBalance",
+      "description": "Per-currency opening balance; never income.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "ownerUid": {
+          "type": "string"
+        },
+        "currency": {
+          "type": "string"
+        },
+        "amount": {
+          "type": "number"
+        },
+        "date": {
+          "type": "string"
+        },
+        "note": {
+          "type": "string"
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "currency",
+        "amount",
+        "date",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MonthClosure": {
+      "title": "MonthClosure",
+      "description": "Idempotent month close with carried savings per currency.",
+      "type": "object",
+      "properties": {
+        "month": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "closed",
+            "open"
+          ]
+        },
+        "closureId": {
+          "type": "string"
+        },
+        "goalAmount": {
+          "type": "number"
+        },
+        "carriedByCurrency": {
+          "type": "object"
+        },
+        "closedAt": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "month",
+        "status",
+        "closureId",
+        "goalAmount",
+        "carriedByCurrency",
+        "closedAt",
+        "updatedAt"
+      ]
+    },
+    "SyncTombstone": {
+      "title": "SyncTombstone",
+      "description": "Deletion marker for reliable cross-device deletes.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "ownerUid": {
+          "type": "string"
+        },
+        "collection": {
+          "type": "string"
+        },
+        "targetId": {
+          "type": "string"
+        },
+        "deletedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "collection",
+        "targetId",
+        "deletedAt"
+      ]
+    },
+    "SavingsGoal": {
+      "title": "SavingsGoal",
+      "description": "Per-month savings goal override (editable until month is closed).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "month": {
+          "type": "string"
+        },
+        "goalAmount": {
+          "type": "number"
+        },
+        "goalCurrency": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "month",
+        "goalAmount"
+      ]
     }
   },
   "firestore": {
     "/users/{userId}/settings/profile": {
-      "schema": { "$ref": "#/entities/UserProfile" },
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
       "description": "Single-user profile and monthly savings target."
     },
     "/users/{userId}/transactions/{transactionId}": {
-      "schema": { "$ref": "#/entities/Transaction" },
+      "schema": {
+        "$ref": "#/entities/Transaction"
+      },
       "description": "Income and expense transactions owned by userId."
     },
     "/users/{userId}/savings_entries/{savingId}": {
-      "schema": { "$ref": "#/entities/SavingEntry" },
+      "schema": {
+        "$ref": "#/entities/SavingEntry"
+      },
       "description": "Independent savings entries owned by userId."
     },
     "/users/{userId}/currency_conversions/{conversionId}": {
-      "schema": { "$ref": "#/entities/CurrencyConversion" },
+      "schema": {
+        "$ref": "#/entities/CurrencyConversion"
+      },
       "description": "Real currency exchange records, separate from income, expenses, and savings goals."
     },
     "/users/{userId}/currencies/{currencyCode}": {
-      "schema": { "$ref": "#/entities/Currency" },
+      "schema": {
+        "$ref": "#/entities/Currency"
+      },
       "description": "Custom and default currencies owned by userId."
     },
     "/users/{userId}/categories/{categoryId}": {
-      "schema": { "$ref": "#/entities/NamedLookup" },
+      "schema": {
+        "$ref": "#/entities/NamedLookup"
+      },
       "description": "Expense categories owned by userId."
     },
     "/users/{userId}/income_sources/{sourceId}": {
-      "schema": { "$ref": "#/entities/NamedLookup" },
+      "schema": {
+        "$ref": "#/entities/NamedLookup"
+      },
       "description": "Income sources owned by userId."
     },
     "/users/{userId}/monthly_reports/{reportId}": {
-      "schema": { "$ref": "#/entities/MonthlyReport" },
+      "schema": {
+        "$ref": "#/entities/MonthlyReport"
+      },
       "description": "Monthly financial summary snapshots owned by userId."
+    },
+    "/users/{userId}/debts/{debtId}": {
+      "schema": {
+        "$ref": "#/entities/Debt"
+      },
+      "description": "Debts with embedded payments."
+    },
+    "/users/{userId}/opening_balances/{openingId}": {
+      "schema": {
+        "$ref": "#/entities/OpeningBalance"
+      },
+      "description": "Per-currency opening balances."
+    },
+    "/users/{userId}/month_closures/{monthKey}": {
+      "schema": {
+        "$ref": "#/entities/MonthClosure"
+      },
+      "description": "Monthly savings carryforward closures."
+    },
+    "/users/{userId}/sync_tombstones/{tombstoneId}": {
+      "schema": {
+        "$ref": "#/entities/SyncTombstone"
+      },
+      "description": "Deletion tombstones."
+    },
+    "/users/{userId}/savings_goals/{monthKey}": {
+      "schema": {
+        "$ref": "#/entities/SavingsGoal"
+      },
+      "description": "Per-month savings goals keyed by month."
     }
   }
 }

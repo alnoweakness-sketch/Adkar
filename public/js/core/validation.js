@@ -5,7 +5,8 @@ import {
   MAX_NOTE_LENGTH,
   SAVING_DIRECTIONS,
   SCHEMA_VERSION,
-  SUPPORTED_CURRENCY_CODES
+  SUPPORTED_CURRENCY_CODES,
+  TRANSACTION_STATUSES
 } from '../config/constants.js';
 import { getDebtPaidAmount } from './debts.js';
 import { formatNumber } from './format.js';
@@ -180,6 +181,13 @@ export function validateTransactionInput(input, availableCurrencies = SUPPORTED_
     addError('type', 'نوع الحركة غير صالح');
   }
 
+  const status = input?.status === undefined || input?.status === null || input?.status === ''
+    ? TRANSACTION_STATUSES.EXECUTED
+    : input.status;
+  if (status !== TRANSACTION_STATUSES.EXECUTED && status !== TRANSACTION_STATUSES.PLANNED) {
+    addError('status', 'حالة الحركة غير صالحة');
+  }
+
   const codes = getCurrencyCodes(availableCurrencies);
   const currency = typeof input?.currency === 'string' ? input.currency.trim().toUpperCase() : '';
   let currencyDecimals = 2;
@@ -231,11 +239,51 @@ export function validateTransactionInput(input, availableCurrencies = SUPPORTED_
     amount: amountCheck.value,
     currency,
     date,
-    note
+    note,
+    status
   };
   if (type === 'income') value.source = rawLabel;
   else value.category = rawLabel;
   return { valid: true, value };
+}
+
+export function validateOpeningBalanceInput(input, availableCurrencies = SUPPORTED_CURRENCY_CODES) {
+  const fieldErrors = {};
+  const errors = [];
+  const addError = (field, message) => {
+    if (!fieldErrors[field]) fieldErrors[field] = message;
+    errors.push(message);
+  };
+  const codes = getCurrencyCodes(availableCurrencies);
+  const currency = typeof input?.currency === 'string' ? input.currency.trim().toUpperCase() : '';
+  if (!isValidCurrencyCode(currency)) {
+    addError('currency', 'رمز العملة غير صالح');
+  } else if (codes.length > 0 && !codes.includes(currency)) {
+    addError('currency', 'العملات المعتمدة حالياً هي SYP و USD فقط');
+  }
+  const meta = getCurrencyEntry(currency, availableCurrencies);
+  const decimals = meta?.decimals ?? (currency === 'SYP' ? 0 : 2);
+  // Opening balances may be zero or negative (overdraft start); use direct check.
+  const cleaned = cleanNumericString(input?.amount);
+  let amount = null;
+  if (cleaned === null) {
+    addError('amount', 'يرجى إدخال مبلغ رصيد افتتاحي رقمي صحيح');
+  } else {
+    const num = Number(cleaned);
+    if (!Number.isFinite(num) || Math.abs(num) > MAX_AMOUNT) {
+      addError('amount', 'مبلغ الرصيد الافتتاحي غير صالح');
+    } else if (countDecimalPlaces(cleaned) > decimals) {
+      addError('amount', `المبلغ لعملة ${currency} يجب أن يكون بدقة ${decimals} خانات عشرية كحد أقصى`);
+    } else {
+      amount = normalizeAmount(num, decimals);
+    }
+  }
+  const date = typeof input?.date === 'string' ? input.date.trim() : '';
+  if (!isValidISODate(date)) addError('date', 'يرجى إدخال تاريخ بداية الرصيد صحيحاً');
+  const note = typeof input?.note === 'string' ? input.note.trim() : '';
+  if (note.length > MAX_NOTE_LENGTH) addError('note', `يجب ألا تتجاوز الملاحظة ${MAX_NOTE_LENGTH} حرفاً`);
+  if (errors.length > 0) return { valid: false, errors, fieldErrors };
+  return { valid: true, value: { currency, amount, date, note, active: input?.active !== false } };
 }
 
 export function validateSavingInput(input, availableCurrencies = SUPPORTED_CURRENCY_CODES) {
@@ -814,9 +862,80 @@ export function validateBackupPayload(payload) {
     }
   }
 
+  // v5: opening balances (optional for legacy backups; validated strictly when present)
+  const openingBalances = data.opening_balances === undefined ? [] : data.opening_balances;
+  if (!Array.isArray(openingBalances)) {
+    return { valid: false, errors: ['قسم الأرصدة الافتتاحية (opening_balances) غير صالح'] };
+  }
+  {
+    const seenObIds = new Set();
+    const seenObCurrencies = new Set();
+    for (let i = 0; i < openingBalances.length; i++) {
+      const ob = openingBalances[i];
+      const check = validateOpeningBalanceInput(ob, currencyList);
+      if (!check.valid) {
+        errors.push(`الرصيد الافتتاحي رقم ${i + 1}: ${check.errors.join('، ')}`);
+        break;
+      }
+      if (!ob.id || !isValidId(ob.id) || seenObIds.has(ob.id)) {
+        errors.push(`معرّف الرصيد الافتتاحي رقم ${i + 1} غير صالح أو مكرر`);
+        break;
+      }
+      seenObIds.add(ob.id);
+      if (seenObCurrencies.has(check.value.currency) && ob.active !== false) {
+        errors.push(`يوجد أكثر من رصيد افتتاحي مفعّل للعملة ${check.value.currency}`);
+        break;
+      }
+      if (ob.active !== false) seenObCurrencies.add(check.value.currency);
+    }
+    if (errors.length > 0) return { valid: false, errors };
+  }
+
+  // v5: month closures + per-month savings goals
+  const monthClosures = data.month_closures === undefined ? {} : data.month_closures;
+  if (!monthClosures || typeof monthClosures !== 'object' || Array.isArray(monthClosures)) {
+    return { valid: false, errors: ['قسم إغلاق الأشهر (month_closures) غير صالح'] };
+  }
+  for (const [key, closure] of Object.entries(monthClosures)) {
+    if (!isValidMonthKey(key) || !closure || typeof closure !== 'object' || Array.isArray(closure)) {
+      return { valid: false, errors: [`سجل إغلاق الشهر (${key}) غير صالح`] };
+    }
+    if (closure.month !== undefined && closure.month !== key) {
+      return { valid: false, errors: [`شهر سجل الإغلاق (${key}) لا يطابق مفتاحه`] };
+    }
+    if (closure.status !== 'closed' && closure.status !== 'open') {
+      return { valid: false, errors: [`حالة إغلاق الشهر (${key}) غير صالحة`] };
+    }
+    if (closure.status === 'closed') {
+      if (!closure.closureId || !isValidId(String(closure.closureId))) {
+        return { valid: false, errors: [`معرّف ترحيل الشهر (${key}) غير صالح`] };
+      }
+      if (!closure.carriedByCurrency || typeof closure.carriedByCurrency !== 'object' || Array.isArray(closure.carriedByCurrency)) {
+        return { valid: false, errors: [`قيم ترحيل الشهر (${key}) غير صالحة`] };
+      }
+      for (const [code, amt] of Object.entries(closure.carriedByCurrency)) {
+        if (!isValidCurrencyCode(code) || !Number.isFinite(Number(amt))) {
+          return { valid: false, errors: [`قيمة ترحيل الشهر (${key}) للعملة ${code} غير صالحة`] };
+        }
+      }
+    }
+  }
+  const savingsGoals = data.savings_goals === undefined ? {} : data.savings_goals;
+  if (!savingsGoals || typeof savingsGoals !== 'object' || Array.isArray(savingsGoals)) {
+    return { valid: false, errors: ['قسم أهداف الادخار الشهرية (savings_goals) غير صالح'] };
+  }
+  for (const [key, goal] of Object.entries(savingsGoals)) {
+    if (!isValidMonthKey(key) || !goal || typeof goal !== 'object' || Array.isArray(goal)) {
+      return { valid: false, errors: [`هدف الادخار للشهر (${key}) غير صالح`] };
+    }
+    if (!Number.isFinite(Number(goal.goalAmount)) || Number(goal.goalAmount) <= 0) {
+      return { valid: false, errors: [`مبلغ هدف الادخار للشهر (${key}) غير صالح`] };
+    }
+  }
+
   return {
     valid: true,
-    data: { ...data, debts },
+    data: { ...data, debts, opening_balances: openingBalances, month_closures: monthClosures, savings_goals: savingsGoals },
     summary: {
       transactions: data.transactions.length,
       savings: data.savings_entries.length,
@@ -825,6 +944,8 @@ export function validateBackupPayload(payload) {
       currencies: data.currencies.length,
       categories: data.categories.length,
       sources: data.income_sources.length,
+      openingBalances: openingBalances.length,
+      closedMonths: Object.values(monthClosures).filter((c) => c?.status === 'closed').length,
       legacyCurrencies: Array.from(legacyCurrenciesFound)
     }
   };

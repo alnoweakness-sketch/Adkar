@@ -189,7 +189,9 @@ export function renderDashboardView(ctx) {
   const goal = calculateMonthlySavingsGoalProgress(
     state.savings_entries,
     activeMonth,
-    state.settings.monthlySavingsGoal,
+    state.month_closures?.[activeMonth]?.status === 'closed'
+      ? state.month_closures[activeMonth].goalAmount
+      : (state.savings_goals?.[activeMonth]?.goalAmount ?? state.settings.monthlySavingsGoal),
     'SYP',
     supported,
     state.settings.exchangeRateUsdToSyp
@@ -515,6 +517,12 @@ export function filterAndSortTransactions(state, type, activeMonth, f) {
   return state.transactions
     .filter((tx) => tx.type === type)
     .filter((tx) => (f.scope === 'all' ? true : isDateInMonth(tx.date, activeMonth)))
+    .filter((tx) => {
+      const wanted = f.status || 'ALL';
+      if (wanted === 'ALL') return true;
+      const current = tx.status === 'planned' ? 'planned' : 'executed';
+      return current === wanted;
+    })
     .filter((tx) => (f.currency === 'ALL' ? true : tx.currency === f.currency))
     .filter((tx) => {
       if (f.label === 'ALL') return true;
@@ -540,16 +548,22 @@ export function renderTransactionListContent(state, type, activeMonth, f) {
     ? renderEmptyState({ title: isIncome ? 'لا توجد سجلات دخل' : 'لا توجد مصاريف' })
     : `
       <div class="row-list">
-        ${filtered.map((tx) => `
-          <button type="button" class="tx-row tx-row-icon" data-edit-tx="${escapeHTML(tx.id)}">
-            ${renderTonalIcon(isIncome ? 'income' : 'expense', isIncome ? '<path d="M12 19V5M5 12l7-7 7 7"/>' : '<path d="M12 5v14M19 12l-7 7-7-7"/>')}
-            <div class="r-main">
-              <span class="r-label">${escapeHTML((isIncome ? tx.source : tx.category) || (isIncome ? 'بدون مصدر' : 'بدون تصنيف'))}</span>
-              <span class="r-sub"><span class="num">${escapeHTML(formatDateNumeric(tx.date))}</span>${tx.note ? ` · ${escapeHTML(tx.note)}` : ''}</span>
-            </div>
-            <span class="r-amount num ${toneClass}">${escapeHTML(formatMoney(tx.amount, tx.currency, state.currencies))}</span>
-          </button>
-        `).join('')}
+        ${filtered.map((tx) => {
+          const isPlanned = tx.status === 'planned';
+          return `
+          <div class="tx-row-wrap">
+            <button type="button" class="tx-row tx-row-icon" data-edit-tx="${escapeHTML(tx.id)}">
+              ${renderTonalIcon(isIncome ? 'income' : 'expense', isIncome ? '<path d="M12 19V5M5 12l7-7 7 7"/>' : '<path d="M12 5v14M19 12l-7 7-7-7"/>')}
+              <div class="r-main">
+                <span class="r-label">${escapeHTML((isIncome ? tx.source : tx.category) || (isIncome ? 'بدون مصدر' : 'بدون تصنيف'))}${isPlanned ? ' <span class="kicker">· مخطط</span>' : ''}</span>
+                <span class="r-sub"><span class="num">${escapeHTML(formatDateNumeric(tx.date))}</span>${tx.note ? ` · ${escapeHTML(tx.note)}` : ''}</span>
+              </div>
+              <span class="r-amount num ${toneClass}">${escapeHTML(formatMoney(tx.amount, tx.currency, state.currencies))}</span>
+            </button>
+            ${isPlanned ? `<button type="button" class="btn-secondary btn-sm" data-confirm-planned="${escapeHTML(tx.id)}">تأكيد التنفيذ</button>` : ''}
+          </div>
+        `;
+        }).join('')}
       </div>
     `;
 
@@ -593,9 +607,14 @@ export function renderTransactionsView(ctx, type) {
         </select>
         <select class="filter-select" data-filter-sort="${listKey}" aria-label="الترتيب">
           <option value="date_desc"${(f.sort || 'date_desc') === 'date_desc' ? ' selected' : ''}>الأحدث</option>
-          <option value="date_asc"${f.sort === 'date_asc' ? ' selected' : ''}>الأقدم</option>
-          <option value="amount_desc"${f.sort === 'amount_desc' ? ' selected' : ''}>الأعلى</option>
-          <option value="amount_asc"${f.sort === 'amount_asc' ? ' selected' : ''}>الأقل</option>
+          <option value="date_asc"${(f.sort || 'date_asc') === 'date_asc' ? ' selected' : ''}>الأقدم</option>
+          <option value="amount_desc"${(f.sort || 'amount_desc') === 'amount_desc' ? ' selected' : ''}>الأعلى</option>
+          <option value="amount_asc"${(f.sort || 'amount_asc') === 'amount_asc' ? ' selected' : ''}>الأقل</option>
+        </select>
+        <select class="filter-select" data-filter-status="${listKey}" aria-label="الحالة">
+          <option value="ALL"${(f.status || 'ALL') === 'ALL' ? ' selected' : ''}>الحالة: الكل</option>
+          <option value="executed"${f.status === 'executed' ? ' selected' : ''}>منفذ</option>
+          <option value="planned"${f.status === 'planned' ? ' selected' : ''}>مخطط</option>
         </select>
       </div>
 
@@ -653,13 +672,18 @@ export function renderSavingsListContent(state, activeMonth, f) {
 }
 
 export function renderSavingsView(ctx) {
-  const { state, activeMonth, filters } = ctx;
+  const { state, activeMonth, filters, repo } = ctx;
   const supported = getSupportedCurrencies(state);
   const f = filters.savings;
+  const closure = state.month_closures?.[activeMonth];
+  const isClosed = closure?.status === 'closed';
+  const goalInfo = repo?.getSavingsGoalForMonth
+    ? repo.getSavingsGoalForMonth(state, activeMonth)
+    : { goalAmount: state.settings.monthlySavingsGoal, goalCurrency: 'SYP', frozen: isClosed };
   const goal = calculateMonthlySavingsGoalProgress(
     state.savings_entries,
     activeMonth,
-    state.settings.monthlySavingsGoal,
+    goalInfo.goalAmount,
     'SYP',
     supported,
     state.settings.exchangeRateUsdToSyp
@@ -677,6 +701,16 @@ export function renderSavingsView(ctx) {
           <div class="kpi-value num" style="font-size:1.22rem;">${escapeHTML(formatMoney(goal.savedAmount, 'SYP', supported))} <span class="kicker">/ ${escapeHTML(formatMoney(goal.target, 'SYP', supported))}</span></div>
           <span class="kpi-sub">مؤشر تقدم فقط؛ لا يغيّر الأرصدة النقدية أو صافي الثروة</span>
           <div class="progress-track"><div class="progress-fill" style="width:${goal.progressBarPercent}%"></div></div>
+          ${isClosed
+            ? `<div class="pos-row" style="margin-top:10px;"><span>حالة الشهر</span><span class="num num-accent">مغلق · المرحّل: <strong class="num">${escapeHTML(formatMoney(closure.carriedByCurrency?.SYP || 0, 'SYP', supported))} SYP</strong>${closure.carriedByCurrency?.USD ? ` · <strong class="num">${escapeHTML(formatMoney(closure.carriedByCurrency.USD, 'USD', supported))} USD</strong>` : ''}</span></div>
+               <button type="button" class="btn-secondary btn-sm" data-reopen-month="${escapeHTML(activeMonth)}" style="margin-top:8px;">إعادة فتح الشهر</button>`
+            : `<form id="monthGoalForm" class="rate-form" style="margin-top:10px;" novalidate>
+                 <input class="input num" id="monthGoalInput" name="goalAmount" type="text" inputmode="numeric" value="${escapeHTML(goalInfo.goalAmount)}" aria-label="هدف ادخار هذا الشهر">
+                 <button type="submit" class="btn-secondary btn-sm">حفظ هدف الشهر</button>
+               </form>
+               <div class="field-error" id="monthGoalError"></div>
+               <button type="button" class="btn-primary btn-sm" data-close-month="${escapeHTML(activeMonth)}" style="margin-top:8px;">إغلاق الشهر وترحيل الادخار</button>
+               <span class="kicker" style="display:block;margin-top:6px;">الإغلاق يجمّد الهدف والتقرير ويضيف الادخار المرحّل إلى صافي الثروة دون تغيير الرصيد المتاح. لا يمكن الإغلاق مع حركات مخططة في الشهر.</span>`}
         </article>
       </section>
 
@@ -891,7 +925,9 @@ export function renderReportsView(ctx) {
   const goal = calculateMonthlySavingsGoalProgress(
     state.savings_entries,
     activeMonth,
-    state.settings.monthlySavingsGoal,
+    state.month_closures?.[activeMonth]?.status === 'closed'
+      ? state.month_closures[activeMonth].goalAmount
+      : (state.savings_goals?.[activeMonth]?.goalAmount ?? state.settings.monthlySavingsGoal),
     'SYP',
     supported,
     state.settings.exchangeRateUsdToSyp
@@ -935,6 +971,11 @@ export function renderReportsView(ctx) {
               <span>معادل <span class="num">SYP</span> بالدولار</span>
               <span class="pos-val num ${netWorth.hasRate && netWorth.sypInUsd < 0 ? 'num-expense' : ''}">${netWorth.hasRate ? escapeHTML(formatMoney(netWorth.sypInUsd, 'USD', supported)) : '—'}</span>
             </div>
+            ${(netWorth.carriedSyp || 0) !== 0 || (netWorth.carriedUsd || 0) !== 0 ? `
+            <div class="pos-row">
+              <span>مدخرات مرحّلة من أشهر مغلقة</span>
+              <span class="pos-val num num-saving">${escapeHTML(formatMoney(netWorth.carriedSyp || 0, 'SYP', supported))} SYP${(netWorth.carriedUsd || 0) !== 0 ? ` · ${escapeHTML(formatMoney(netWorth.carriedUsd, 'USD', supported))} USD` : ''}</span>
+            </div>` : ''}
           </div>
         </div>
       </section>
@@ -1247,6 +1288,49 @@ export function renderSettingsView(ctx) {
           <button type="submit" class="btn-primary btn-sm">حفظ السعر</button>
         </form>
         <div class="field-error" id="settingExchangeRateError" style="margin-top:6px;"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2 class="card-title">الأرصدة الافتتاحية</h2>
+          <span class="kicker">تُضاف للرصيد المتاح فقط؛ ليست دخلاً ولا تظهر في تقارير الدخل</span>
+        </div>
+        <form id="openingBalanceForm" class="form-grid" novalidate>
+          <div class="field-group">
+            <label class="field-label" for="openingCurrency">العملة</label>
+            <select class="select" id="openingCurrency" name="currency">
+              <option value="SYP">SYP</option>
+              <option value="USD">USD</option>
+            </select>
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="openingAmount">المبلغ الافتتاحي</label>
+            <input class="input num" id="openingAmount" name="amount" type="text" inputmode="decimal" placeholder="0" required>
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="openingDate">تاريخ البداية</label>
+            <input class="input num" id="openingDate" name="date" type="date" value="${escapeHTML(getTodayISO())}" required>
+          </div>
+          <div class="field-group form-full">
+            <label class="field-label" for="openingNote">ملاحظة (اختياري)</label>
+            <input class="input" id="openingNote" name="note" maxlength="500" placeholder="رصيد بداية الفترة">
+          </div>
+          <div class="field-group form-full">
+            <div class="field-error" id="openingBalanceError"></div>
+            <button type="submit" class="btn-primary btn-sm">حفظ الرصيد الافتتاحي</button>
+          </div>
+        </form>
+        <div class="breakdown-list" style="margin-top:12px;">
+          ${(state.opening_balances || []).filter((ob) => ob.active !== false).map((ob) => `
+            <div class="breakdown-item">
+              <span><strong class="num">${escapeHTML(ob.currency)}</strong> · <span class="num">${escapeHTML(formatMoney(ob.amount, ob.currency, supported))}</span> <span class="text-muted num">${escapeHTML(formatDateNumeric(ob.date))}</span>${ob.note ? ` <span class="text-muted">${escapeHTML(ob.note)}</span>` : ''}</span>
+              <span style="display:flex;gap:8px;">
+                <button type="button" class="text-link" data-edit-opening="${escapeHTML(ob.currency)}">تعديل</button>
+                <button type="button" class="text-link btn-link-danger" data-delete-opening="${escapeHTML(ob.id)}">حذف</button>
+              </span>
+            </div>
+          `).join('') || `<p class="muted">لا توجد أرصدة افتتاحية. الرصيد المتاح يعتمد على الحركات المسجلة فقط.</p>`}
+        </div>
       </section>
 
       <section class="card">

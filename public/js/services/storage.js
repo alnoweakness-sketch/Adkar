@@ -9,11 +9,12 @@ import {
   SAVING_DIRECTIONS,
   SCHEMA_VERSION,
   STORAGE_KEYS,
-  SUPPORTED_CURRENCY_CODES
+  SUPPORTED_CURRENCY_CODES,
+  TRANSACTION_STATUSES
 } from '../config/constants.js';
 import { getDebtPaidAmount } from '../core/debts.js';
-import { generateId } from '../core/format.js';
-import { calculateFinancialPosition } from '../core/finance.js';
+import { generateId, getMonthBounds } from '../core/format.js';
+import { calculateFinancialPosition, calculateMonthlySavingsGoalProgress, buildMonthlyReportSnapshot, roundMoney } from '../core/finance.js';
 
 export function getCanonicalCurrencies() {
   return INITIAL_CURRENCIES.map((c) => ({ ...c, active: true }));
@@ -77,6 +78,11 @@ export function createInitialUserData(userId = DEFAULT_USER_ID) {
     savings_entries: [],
     currency_conversions: [],
     debts: [],
+    opening_balances: [],
+    month_closures: {},
+    savings_goals: {},
+    audit_log: [],
+    sync_tombstones: [],
     monthly_reports: {}
   };
 }
@@ -185,6 +191,26 @@ function normalizeUserData(raw) {
       }))
     : [];
 
+  const opening_balances = Array.isArray(raw.opening_balances)
+    ? raw.opening_balances.map((ob) => ({
+        id: ob.id || generateId('opn'),
+        currency: String(ob.currency || BASE_SAVINGS_CURRENCY).trim().toUpperCase(),
+        amount: Number(ob.amount) || 0,
+        date: String(ob.date || '').trim(),
+        note: typeof ob.note === 'string' ? ob.note : '',
+        active: ob.active !== false,
+        createdAt: ob.createdAt || createdAtBase,
+        updatedAt: ob.updatedAt || ob.createdAt || createdAtBase
+      }))
+    : [];
+  const month_closures = raw.month_closures && typeof raw.month_closures === 'object' && !Array.isArray(raw.month_closures) ? raw.month_closures : {};
+  const savings_goals = raw.savings_goals && typeof raw.savings_goals === 'object' && !Array.isArray(raw.savings_goals) ? raw.savings_goals : {};
+  const audit_log = Array.isArray(raw.audit_log) ? raw.audit_log.slice(-500) : [];
+  const sync_tombstones = Array.isArray(raw.sync_tombstones) ? raw.sync_tombstones : [];
+  const transactions = Array.isArray(raw.transactions)
+    ? raw.transactions.map((tx) => ({ ...tx, status: tx?.status === TRANSACTION_STATUSES.PLANNED ? TRANSACTION_STATUSES.PLANNED : TRANSACTION_STATUSES.EXECUTED }))
+    : [];
+
   return {
     schemaVersion: SCHEMA_VERSION,
     userId: typeof raw.userId === 'string' && raw.userId.trim() ? raw.userId : DEFAULT_USER_ID,
@@ -209,10 +235,15 @@ function normalizeUserData(raw) {
     currencies,
     categories,
     income_sources,
-    transactions: Array.isArray(raw.transactions) ? raw.transactions : [],
+    transactions,
     savings_entries,
     currency_conversions,
     debts,
+    opening_balances,
+    month_closures,
+    savings_goals,
+    audit_log,
+    sync_tombstones,
     monthly_reports: raw.monthly_reports && typeof raw.monthly_reports === 'object' && !Array.isArray(raw.monthly_reports) ? raw.monthly_reports : {}
   };
 }
@@ -224,6 +255,7 @@ export class LocalStorageRepository {
     this.preImportKey = storageKey === STORAGE_KEYS.DATA ? STORAGE_KEYS.PRE_IMPORT_BACKUP : `${storageKey}_pre_import`;
     this.preMigrationKey = storageKey === STORAGE_KEYS.DATA ? STORAGE_KEYS.PRE_MIGRATION_BACKUP : `${storageKey}_pre_v3_migration`;
     this.preFinancialV4Key = storageKey === STORAGE_KEYS.DATA ? STORAGE_KEYS.PRE_FINANCIAL_V4_BACKUP : `${storageKey}_pre_financial_v4`;
+    this.preV5Key = storageKey === STORAGE_KEYS.DATA ? STORAGE_KEYS.PRE_V5_BACKUP : `${storageKey}_pre_v5`;
     this.legacyBackupKey = storageKey === STORAGE_KEYS.DATA ? STORAGE_KEYS.LEGACY_CURRENCY_BACKUP : `${storageKey}_legacy_currency_backup`;
     this.isLockedCorrupted = false;
   }
@@ -307,6 +339,13 @@ export class LocalStorageRepository {
       const parsedVersion = Number(parsed.schemaVersion) || 1;
       let preMigrationBackupSaved = Boolean(this.getPreMigrationBackup());
       let preFinancialV4BackupSaved = Boolean(this.getPreFinancialV4Backup());
+      let preV5BackupSaved = Boolean(this.getPreV5Backup());
+      if (parsedVersion < 5 && !preV5BackupSaved) {
+        try {
+          store.setItem(this.preV5Key, JSON.stringify({ savedAt: new Date().toISOString(), fromSchemaVersion: parsedVersion, toSchemaVersion: SCHEMA_VERSION, data: parsed }));
+          preV5BackupSaved = true;
+        } catch (v5Err) { console.warn('Could not save pre-v5 backup:', v5Err); }
+      }
       if (parsedVersion < 4 && !preFinancialV4BackupSaved) {
         try {
           store.setItem(
@@ -349,7 +388,8 @@ export class LocalStorageRepository {
         legacyInfo,
         legacyBackupSaved,
         preMigrationBackupSaved,
-        preFinancialV4BackupSaved
+        preFinancialV4BackupSaved,
+        preV5BackupSaved
       };
     } catch (err) {
       console.error('Corrupted local storage state detected:', err);
@@ -430,6 +470,151 @@ export class LocalStorageRepository {
       }
     }
     return restored;
+  }
+
+  getPreV5Backup() {
+    const store = this.getStorage();
+    if (!store) return null;
+    try {
+      const raw = store.getItem(this.preV5Key);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' && parsed.data ? parsed : null;
+    } catch { return null; }
+  }
+
+  restorePreV5Backup() {
+    const backup = this.getPreV5Backup();
+    if (!backup?.data) return null;
+    this.isLockedCorrupted = false;
+    const restored = normalizeUserData(backup.data);
+    this.save(restored, { force: true });
+    const store = this.getStorage();
+    if (store) { try { store.removeItem(this.preV5Key); } catch { /* keep backup */ } }
+    return restored;
+  }
+
+  appendAudit(state, entry) {
+    if (!Array.isArray(state.audit_log)) state.audit_log = [];
+    state.audit_log.push({ id: generateId('aud'), at: new Date().toISOString(), ...entry });
+    if (state.audit_log.length > 500) state.audit_log = state.audit_log.slice(-500);
+  }
+
+  addTombstone(state, collection, id) {
+    if (!Array.isArray(state.sync_tombstones)) state.sync_tombstones = [];
+    state.sync_tombstones.push({ collection, id, deletedAt: new Date().toISOString() });
+    if (state.sync_tombstones.length > 1000) state.sync_tombstones = state.sync_tombstones.slice(-1000);
+  }
+
+  upsertOpeningBalance(state, input) {
+    if (!Array.isArray(state.opening_balances)) state.opening_balances = [];
+    const currency = String(input.currency || '').toUpperCase();
+    const now = new Date().toISOString();
+    const existing = state.opening_balances.find((ob) => ob.currency === currency && ob.active !== false);
+    if (existing) {
+      const prev = { ...existing };
+      existing.amount = Number(input.amount) || 0;
+      existing.date = input.date;
+      existing.note = input.note || '';
+      existing.updatedAt = now;
+      this.appendAudit(state, { type: 'opening_balance_updated', currency, before: prev, after: { amount: existing.amount, date: existing.date } });
+      this.save(state);
+      return { ok: true, record: existing, created: false };
+    }
+    const record = { id: generateId('opn'), currency, amount: Number(input.amount) || 0, date: input.date, note: input.note || '', active: true, createdAt: now, updatedAt: now };
+    state.opening_balances.push(record);
+    this.appendAudit(state, { type: 'opening_balance_created', currency, amount: record.amount, date: record.date });
+    this.save(state);
+    return { ok: true, record, created: true };
+  }
+
+  deleteOpeningBalance(state, id) {
+    if (!Array.isArray(state.opening_balances)) return null;
+    const idx = state.opening_balances.findIndex((ob) => ob.id === id);
+    if (idx === -1) return null;
+    const [removed] = state.opening_balances.splice(idx, 1);
+    this.addTombstone(state, 'opening_balances', removed.id);
+    this.appendAudit(state, { type: 'opening_balance_deleted', currency: removed.currency, amount: removed.amount });
+    this.save(state);
+    return removed;
+  }
+
+  getSavingsGoalForMonth(state, monthKey) {
+    const closure = state?.month_closures?.[monthKey];
+    if (closure?.status === 'closed') return { goalAmount: closure.goalAmount, goalCurrency: closure.goalCurrency || BASE_SAVINGS_CURRENCY, frozen: true };
+    const perMonth = state?.savings_goals?.[monthKey];
+    if (perMonth) return { goalAmount: perMonth.goalAmount, goalCurrency: perMonth.goalCurrency || BASE_SAVINGS_CURRENCY, frozen: false };
+    return { goalAmount: state?.settings?.monthlySavingsGoal ?? DEFAULT_MONTHLY_SAVINGS_GOAL, goalCurrency: BASE_SAVINGS_CURRENCY, frozen: false };
+  }
+
+  setSavingsGoalForMonth(state, monthKey, goalAmount, goalCurrency = BASE_SAVINGS_CURRENCY) {
+    if (!state.savings_goals || typeof state.savings_goals !== 'object' || Array.isArray(state.savings_goals)) state.savings_goals = {};
+    if (state.month_closures?.[monthKey]?.status === 'closed') return { ok: false, error: 'الشهر مغلق؛ أعد فتحه أولاً قبل تعديل هدفه' };
+    const now = new Date().toISOString();
+    state.savings_goals[monthKey] = { goalAmount: Number(goalAmount), goalCurrency: String(goalCurrency || BASE_SAVINGS_CURRENCY).toUpperCase(), updatedAt: now };
+    this.save(state);
+    return { ok: true, goal: state.savings_goals[monthKey] };
+  }
+
+  closeMonth(state, monthKey) {
+    if (!state.month_closures || typeof state.month_closures !== 'object') state.month_closures = {};
+    const existing = state.month_closures[monthKey];
+    if (existing?.status === 'closed') return { ok: true, alreadyClosed: true, closure: existing };
+    const plannedCount = (state.transactions || []).filter((tx) => tx.status === TRANSACTION_STATUSES.PLANNED && typeof tx.date === 'string' && tx.date.startsWith(monthKey)).length;
+    if (plannedCount > 0) return { ok: false, error: `يوجد ${plannedCount} حركة مخططة غير منفذة في هذا الشهر؛ أكّد تنفيذها أو احذفها قبل الإغلاق` };
+    let bounds;
+    try { bounds = getMonthBounds(monthKey); } catch { return { ok: false, error: 'صيغة الشهر غير صالحة' }; }
+    const goalInfo = this.getSavingsGoalForMonth(state, monthKey);
+    const netByCurrency = {};
+    for (const sv of state.savings_entries || []) {
+      if (typeof sv.date !== 'string' || sv.date < bounds.start || sv.date > bounds.end) continue;
+      const code = String(sv.currency || '').toUpperCase();
+      const dec = code === 'SYP' ? 0 : 2;
+      const delta = sv.direction === 'withdraw' ? -(Number(sv.amount) || 0) : (Number(sv.amount) || 0);
+      netByCurrency[code] = roundMoney((netByCurrency[code] || 0) + delta, dec);
+    }
+    const carriedByCurrency = {};
+    for (const [code, net] of Object.entries(netByCurrency)) carriedByCurrency[code] = Math.max(0, net);
+    const now = new Date().toISOString();
+    const closure = {
+      month: monthKey, status: 'closed', closureId: generateId('close'),
+      goalAmount: goalInfo.goalAmount, goalCurrency: goalInfo.goalCurrency,
+      achievedByCurrency: { ...netByCurrency }, carriedByCurrency,
+      exchangeRateUsdToSyp: Number(state.settings?.exchangeRateUsdToSyp) > 0 ? Number(state.settings.exchangeRateUsdToSyp) : null,
+      exchangeRateUpdatedAt: state.settings?.exchangeRateUpdatedAt || null,
+      closedAt: now, updatedAt: now
+    };
+    state.month_closures[monthKey] = closure;
+    const report = buildMonthlyReportSnapshot(state, monthKey);
+    if (!state.monthly_reports || typeof state.monthly_reports !== 'object') state.monthly_reports = {};
+    state.monthly_reports[monthKey] = report;
+    this.appendAudit(state, { type: 'month_closed', month: monthKey, closureId: closure.closureId, carriedByCurrency });
+    this.save(state);
+    return { ok: true, closure, report };
+  }
+
+  reopenMonth(state, monthKey) {
+    if (!state.month_closures?.[monthKey] || state.month_closures[monthKey].status !== 'closed') return { ok: false, error: 'الشهر غير مغلق' };
+    const laterClosed = Object.keys(state.month_closures).filter((k) => k > monthKey && state.month_closures[k]?.status === 'closed');
+    if (laterClosed.length > 0) return { ok: false, error: `لا يمكن إعادة فتح ${monthKey} قبل إعادة فتح الأشهر اللاحقة المغلقة: ${laterClosed.sort().join('، ')}` };
+    const prev = state.month_closures[monthKey];
+    const now = new Date().toISOString();
+    state.month_closures[monthKey] = { ...prev, status: 'open', reopenedAt: now, updatedAt: now };
+    if (state.monthly_reports) delete state.monthly_reports[monthKey];
+    this.appendAudit(state, { type: 'month_reopened', month: monthKey, closureId: prev.closureId, carriedByCurrency: prev.carriedByCurrency });
+    this.save(state);
+    return { ok: true, closure: state.month_closures[monthKey] };
+  }
+
+  confirmPlannedTransaction(state, id) {
+    const tx = (state.transactions || []).find((t) => t.id === id);
+    if (!tx) return { ok: false, error: 'الحركة غير موجودة' };
+    if (tx.status !== TRANSACTION_STATUSES.PLANNED) return { ok: true, alreadyExecuted: true, record: tx };
+    tx.status = TRANSACTION_STATUSES.EXECUTED;
+    tx.updatedAt = new Date().toISOString();
+    this.appendAudit(state, { type: 'planned_confirmed', transactionId: id, date: tx.date, amount: tx.amount, currency: tx.currency });
+    this.save(state);
+    return { ok: true, record: tx };
   }
 
   restorePreMigrationBackup() {
@@ -516,6 +701,7 @@ export class LocalStorageRepository {
       currency: input.currency.toUpperCase(),
       date: input.date,
       note: input.note || '',
+      status: input.status === TRANSACTION_STATUSES.PLANNED ? TRANSACTION_STATUSES.PLANNED : TRANSACTION_STATUSES.EXECUTED,
       createdAt: now,
       updatedAt: now
     };
@@ -541,6 +727,7 @@ export class LocalStorageRepository {
       currency: patch.currency.toUpperCase(),
       date: patch.date,
       note: patch.note || '',
+      status: patch.status === TRANSACTION_STATUSES.PLANNED ? TRANSACTION_STATUSES.PLANNED : (patch.status === TRANSACTION_STATUSES.EXECUTED ? TRANSACTION_STATUSES.EXECUTED : (prev.status === TRANSACTION_STATUSES.PLANNED ? TRANSACTION_STATUSES.PLANNED : TRANSACTION_STATUSES.EXECUTED)),
       createdAt: prev.createdAt,
       updatedAt: now
     };
@@ -557,6 +744,7 @@ export class LocalStorageRepository {
     const idx = state.transactions.findIndex((t) => t.id === id);
     if (idx === -1) return null;
     const [removed] = state.transactions.splice(idx, 1);
+    this.addTombstone(state, 'transactions', removed.id);
     this.save(state);
     return removed;
   }
@@ -690,6 +878,7 @@ export class LocalStorageRepository {
     const idx = state.savings_entries.findIndex((s) => s.id === id);
     if (idx === -1) return null;
     const [removed] = state.savings_entries.splice(idx, 1);
+    this.addTombstone(state, 'savings_entries', removed.id);
     this.save(state);
     return removed;
   }
@@ -754,6 +943,9 @@ export class LocalStorageRepository {
       note: patch.note || '',
       updatedAt: new Date().toISOString()
     };
+    if (paid > 0 && updated.direction !== prev.direction) {
+      this.appendAudit(state, { type: 'debt_direction_changed', debtId: id, before: prev.direction, after: updated.direction, paidAmount: paid, affectsBalance: updated.affectsBalance });
+    }
     state.debts[idx] = updated;
     this.rememberLastCurrency(state, 'debt', updated.currency);
     this.save(state);
@@ -765,6 +957,7 @@ export class LocalStorageRepository {
     const idx = state.debts.findIndex((d) => d.id === id);
     if (idx === -1) return null;
     const [removed] = state.debts.splice(idx, 1);
+    this.addTombstone(state, 'debts', removed.id);
     this.save(state);
     return removed;
   }

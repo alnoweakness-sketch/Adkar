@@ -74,7 +74,7 @@ service cloud.firestore {
       let hasIncomeLabel = data.type == 'income' && ('source' in data) && data.source is string && data.source.size() >= 1 && data.source.size() <= 60 && !('category' in data);
       let hasExpenseLabel = data.type == 'expense' && ('category' in data) && data.category is string && data.category.size() >= 1 && data.category.size() <= 60 && !('source' in data);
       return data.keys().hasAll(['id', 'ownerUid', 'type', 'amount', 'currency', 'date', 'note', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'ownerUid', 'type', 'amount', 'currency', 'date', 'source', 'category', 'note', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerUid', 'type', 'amount', 'currency', 'date', 'source', 'category', 'note', 'status', 'createdAt', 'updatedAt'])
         && data.id == txId
         && data.ownerUid == userId
         && (hasIncomeLabel || hasExpenseLabel)
@@ -82,6 +82,7 @@ service cloud.firestore {
         && isValidCurrencyCode(data.currency)
         && isValidDateString(data.date)
         && data.note is string && data.note.size() <= 500
+        && (!('status' in data) || data.status in ['executed', 'planned'])
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -160,6 +161,64 @@ service cloud.firestore {
         && data.generatedAt is timestamp;
     }
 
+
+    function isValidDebt(data, userId, debtId) {
+      return data.keys().hasAll(['id', 'ownerUid', 'personName', 'direction', 'amount', 'currency', 'date', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerUid', 'personName', 'direction', 'affectsBalance', 'amount', 'currency', 'date', 'dueDate', 'note', 'payments', 'createdAt', 'updatedAt'])
+        && data.id == debtId
+        && data.ownerUid == userId
+        && data.personName is string && data.personName.size() >= 1 && data.personName.size() <= 60
+        && data.direction in ['owe', 'owed_to_me']
+        && isPositiveAmount(data.amount)
+        && isValidCurrencyCode(data.currency)
+        && isValidDateString(data.date)
+        && (!('dueDate' in data) || data.dueDate == '' || isValidDateString(data.dueDate))
+        && (!('note' in data) || (data.note is string && data.note.size() <= 500))
+        && (!('affectsBalance' in data) || data.affectsBalance is bool)
+        && (!('payments' in data) || data.payments is list)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOpeningBalance(data, userId, openingId) {
+      return data.keys().hasAll(['id', 'ownerUid', 'currency', 'amount', 'date', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerUid', 'currency', 'amount', 'date', 'note', 'active', 'createdAt', 'updatedAt'])
+        && data.id == openingId
+        && data.ownerUid == userId
+        && isValidCurrencyCode(data.currency)
+        && (data.amount is int || data.amount is float) && data.amount >= -999999999999 && data.amount <= 999999999999
+        && isValidDateString(data.date)
+        && (!('note' in data) || (data.note is string && data.note.size() <= 500))
+        && (!('active' in data) || data.active is bool)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMonthClosure(data, userId, monthKey) {
+      return data.keys().hasAll(['month', 'status', 'closureId', 'goalAmount', 'carriedByCurrency', 'closedAt', 'updatedAt'])
+        && data.keys().hasOnly(['month', 'status', 'closureId', 'goalAmount', 'goalCurrency', 'achievedByCurrency', 'carriedByCurrency', 'exchangeRateUsdToSyp', 'exchangeRateUpdatedAt', 'closedAt', 'reopenedAt', 'createdAt', 'updatedAt', 'ownerUid'])
+        && data.month == monthKey
+        && isValidMonthKey(data.month)
+        && data.status in ['closed', 'open']
+        && data.closureId is string && data.closureId.size() >= 1 && data.closureId.size() <= 128
+        && isPositiveAmount(data.goalAmount)
+        && data.carriedByCurrency is map
+        && data.closedAt is string
+        && data.ownerUid == userId
+        && (!('createdAt' in data) || data.createdAt is timestamp)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTombstone(data, userId, tombstoneId) {
+      return data.keys().hasAll(['id', 'ownerUid', 'collection', 'targetId', 'deletedAt'])
+        && data.keys().hasOnly(['id', 'ownerUid', 'collection', 'targetId', 'deletedAt', 'updatedAt'])
+        && data.id == tombstoneId
+        && data.ownerUid == userId
+        && data.collection is string && data.collection.size() >= 1 && data.collection.size() <= 60
+        && data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128
+        && data.deletedAt is string;
+    }
+
     // ── User-Isolated Collections ───────────────────────────
     match /users/{userId} {
       match /settings/profile {
@@ -192,7 +251,7 @@ service cloud.firestore {
           && incoming().type == existing().type
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['amount', 'currency', 'date', 'source', 'category', 'note', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['amount', 'currency', 'date', 'source', 'category', 'note', 'status', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(transactionId);
       }
 
@@ -210,7 +269,7 @@ service cloud.firestore {
           && incoming().ownerUid == existing().ownerUid
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['amount', 'currency', 'date', 'note', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['amount', 'currency', 'direction', 'date', 'note', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(savingId);
       }
 
@@ -299,6 +358,46 @@ service cloud.firestore {
           && incoming().generatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['savingsGoal', 'byCurrency', 'positionsByCurrency', 'exchangeRateUsdToSyp', 'exchangeRateUpdatedAt', 'unifiedNetWorth', 'currencyConversions', 'goalProgress', 'generatedAt']);
         allow delete: if isOwner(userId) && isValidMonthKey(reportId);
+      }
+    }
+
+      match /debts/{debtId} {
+        allow get: if isOwner(userId) && isValidId(debtId);
+        allow list: if isOwner(userId) && existing().ownerUid == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(debtId) && isValidDebt(incoming(), userId, debtId) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isOwner(userId) && isValidId(debtId) && isValidDebt(incoming(), userId, debtId) && incoming().ownerUid == existing().ownerUid && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+        allow delete: if isOwner(userId) && isValidId(debtId);
+      }
+
+      match /opening_balances/{openingId} {
+        allow get: if isOwner(userId) && isValidId(openingId);
+        allow list: if isOwner(userId) && existing().ownerUid == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(openingId) && isValidOpeningBalance(incoming(), userId, openingId) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isOwner(userId) && isValidId(openingId) && isValidOpeningBalance(incoming(), userId, openingId) && incoming().ownerUid == existing().ownerUid && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+        allow delete: if isOwner(userId) && isValidId(openingId);
+      }
+
+      match /month_closures/{monthKey} {
+        allow get: if isOwner(userId) && isValidMonthKey(monthKey);
+        allow list: if isOwner(userId) && existing().ownerUid == request.auth.uid;
+        allow create: if isOwner(userId) && isValidMonthKey(monthKey) && isValidMonthClosure(incoming(), userId, monthKey) && incoming().updatedAt == request.time && (!('createdAt' in incoming()) || incoming().createdAt == request.time);
+        allow update: if isOwner(userId) && isValidMonthKey(monthKey) && isValidMonthClosure(incoming(), userId, monthKey) && incoming().updatedAt == request.time;
+        allow delete: if isOwner(userId) && isValidMonthKey(monthKey);
+      }
+
+      match /savings_goals/{monthKey} {
+        allow get: if isOwner(userId) && isValidMonthKey(monthKey);
+        allow list: if isOwner(userId) && existing().ownerUid == request.auth.uid;
+        allow create, update: if isOwner(userId) && isValidMonthKey(monthKey) && incoming().ownerUid == userId && incoming().goalAmount is number && incoming().goalAmount > 0 && incoming().keys().hasOnly(['id', 'month', 'ownerUid', 'goalAmount', 'goalCurrency', 'updatedAt', 'createdAt']) && (!('updatedAt' in incoming()) || incoming().updatedAt == request.time);
+        allow delete: if isOwner(userId) && isValidMonthKey(monthKey);
+      }
+
+      match /sync_tombstones/{tombstoneId} {
+        allow get: if isOwner(userId) && isValidId(tombstoneId);
+        allow list: if isOwner(userId) && existing().ownerUid == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(tombstoneId) && isValidTombstone(incoming(), userId, tombstoneId) && (!('updatedAt' in incoming()) || incoming().updatedAt == request.time);
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(tombstoneId);
       }
     }
   }

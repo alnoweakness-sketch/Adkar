@@ -3,9 +3,62 @@ import {
   DEBT_DIRECTIONS,
   DEFAULT_MONTHLY_SAVINGS_GOAL,
   SAVING_DIRECTIONS,
-  SUPPORTED_CURRENCY_CODES
+  SUPPORTED_CURRENCY_CODES,
+  TRANSACTION_STATUSES
 } from '../config/constants.js';
 import { getMonthBounds, getRecentMonthKeys } from './format.js';
+
+export function normalizeTransactionStatus(tx) {
+  return tx?.status === TRANSACTION_STATUSES.PLANNED
+    ? TRANSACTION_STATUSES.PLANNED
+    : TRANSACTION_STATUSES.EXECUTED;
+}
+
+export function isExecuted(tx) {
+  return normalizeTransactionStatus(tx) === TRANSACTION_STATUSES.EXECUTED;
+}
+
+function getOpeningBalanceFor(state, code, dec) {
+  const list = Array.isArray(state?.opening_balances) ? state.opening_balances : [];
+  let total = 0;
+  for (const ob of list) {
+    if (ob && String(ob.currency || '').toUpperCase() === code && ob.active !== false) {
+      total = addExact(total, ob.amount, dec);
+    }
+  }
+  return roundMoney(total, dec);
+}
+
+/**
+ * Carried (closed-month) savings per currency.
+ * Only ACTIVE closures count. Each closed month contributes exactly once
+ * (keyed by month). This is the sole savings component of net worth:
+ * in-month savings entries are goal progress only and never cash.
+ */
+export function getCarriedSavingsByCurrency(state, knownCurrencies = []) {
+  const currencies = knownCurrencies.length > 0 ? knownCurrencies : (state?.currencies || []);
+  const decimalsMap = buildDecimalsMap(currencies);
+  const closures = state?.month_closures && typeof state.month_closures === 'object'
+    ? Object.values(state.month_closures)
+    : [];
+  const result = {};
+  for (const closure of closures) {
+    if (!closure || closure.status !== 'closed') continue;
+    const carried = closure.carriedByCurrency && typeof closure.carriedByCurrency === 'object'
+      ? closure.carriedByCurrency
+      : {};
+    for (const [rawCode, rawAmount] of Object.entries(carried)) {
+      const code = String(rawCode || '').toUpperCase();
+      if (!code) continue;
+      const dec = getDecimalsFor(code, decimalsMap);
+      result[code] = addExact(result[code] || 0, rawAmount, dec);
+    }
+  }
+  for (const code of Object.keys(result)) {
+    result[code] = roundMoney(result[code], getDecimalsFor(code, decimalsMap));
+  }
+  return result;
+}
 
 function getDecimalsFor(currencyCode, decimalsMap) {
   const code = String(currencyCode || '').toUpperCase();
@@ -118,6 +171,7 @@ export function aggregateByCurrency(transactions = [], savingsEntries = [], { mo
   }
 
   for (const tx of transactions) {
+    if (!isExecuted(tx)) continue;
     if (monthKey && !isDateInMonth(tx.date, monthKey)) continue;
     const bucket = ensure(tx.currency);
     if (!bucket) continue;
@@ -168,12 +222,20 @@ export function aggregateByCurrency(transactions = [], savingsEntries = [], { mo
  *
  * totalFunds           = availableBalance
  * netFinancialPosition = availableBalance + debtsOwedToMe - debtsOwe
+ *
+ * v5: availableBalance also includes opening_balances (never income).
+ * Planned transactions are excluded. Carried savings are NOT part of
+ * availableBalance; they enter only the USD net-worth valuation.
+ * Optional asOfDate (YYYY-MM-DD): only cash effects on/before that date
+ * count (opening balances count when their date <= asOfDate); debt
+ * remaining is computed from payments on/before asOfDate.
  */
-export function calculateFinancialPosition(state, currency, knownCurrencies = []) {
+export function calculateFinancialPosition(state, currency, knownCurrencies = [], { asOfDate = null } = {}) {
   const currencies = knownCurrencies.length > 0 ? knownCurrencies : (state?.currencies || []);
   const decimalsMap = buildDecimalsMap(currencies);
   const code = String(currency || BASE_SAVINGS_CURRENCY).toUpperCase();
   const dec = getDecimalsFor(code, decimalsMap);
+  const withinAsOf = (dateStr) => !asOfDate || (typeof dateStr === 'string' && dateStr <= asOfDate);
 
   let totalIncome = 0;
   let totalExpenses = 0;
@@ -190,6 +252,8 @@ export function calculateFinancialPosition(state, currency, knownCurrencies = []
 
   for (const tx of state?.transactions || []) {
     if (String(tx?.currency || '').toUpperCase() !== code) continue;
+    if (!isExecuted(tx)) continue;
+    if (!withinAsOf(tx.date)) continue;
     if (tx.type === 'income') {
       totalIncome = addExact(totalIncome, tx.amount, dec);
     } else if (tx.type === 'expense') {
@@ -199,6 +263,7 @@ export function calculateFinancialPosition(state, currency, knownCurrencies = []
 
   for (const sv of state?.savings_entries || []) {
     if (String(sv?.currency || '').toUpperCase() !== code) continue;
+    if (asOfDate && !withinAsOf(sv.date)) continue;
     if (normalizeSavingDirection(sv) === SAVING_DIRECTIONS.WITHDRAW) {
       totalSavingsWithdrawals = addExact(totalSavingsWithdrawals, sv.amount, dec);
     } else {
@@ -207,6 +272,7 @@ export function calculateFinancialPosition(state, currency, knownCurrencies = []
   }
 
   for (const conversion of state?.currency_conversions || []) {
+    if (!withinAsOf(conversion?.date)) continue;
     if (String(conversion?.fromCurrency || '').toUpperCase() === code) {
       conversionSourceOut = addExact(conversionSourceOut, conversion.fromAmount, dec);
     }
@@ -217,6 +283,7 @@ export function calculateFinancialPosition(state, currency, knownCurrencies = []
 
   for (const d of state?.debts || []) {
     if (!d || String(d.currency || '').toUpperCase() !== code) continue;
+    if (asOfDate && typeof d.date === 'string' && d.date > asOfDate) continue;
     const original = roundMoney(Number(d.amount) || 0, dec);
     const affectsCash = d.affectsBalance === true;
     const isOwedToMe = d.direction === DEBT_DIRECTIONS.OWED_TO_ME;
@@ -224,6 +291,7 @@ export function calculateFinancialPosition(state, currency, knownCurrencies = []
     let paidTotal = 0;
     let paidAffectingCash = 0;
     for (const p of Array.isArray(d.payments) ? d.payments : []) {
+      if (asOfDate && typeof p.date === 'string' && p.date > asOfDate) continue;
       const pAmt = roundMoney(Number(p.amount) || 0, dec);
       paidTotal = addExact(paidTotal, pAmt, dec);
       if (p.affectsBalance !== false) {
@@ -244,7 +312,15 @@ export function calculateFinancialPosition(state, currency, knownCurrencies = []
     }
   }
 
-  let availableBalance = 0;
+  let openingBalance = 0;
+  for (const ob of Array.isArray(state?.opening_balances) ? state.opening_balances : []) {
+    if (!ob || String(ob.currency || '').toUpperCase() !== code || ob.active === false) continue;
+    if (asOfDate && typeof ob.date === 'string' && ob.date > asOfDate) continue;
+    openingBalance = addExact(openingBalance, ob.amount, dec);
+  }
+  openingBalance = roundMoney(openingBalance, dec);
+
+  let availableBalance = openingBalance;
   availableBalance = addExact(availableBalance, totalIncome, dec);
   availableBalance = addExact(availableBalance, -totalExpenses, dec);
   availableBalance = addExact(availableBalance, debtCashIn, dec);
@@ -263,6 +339,7 @@ export function calculateFinancialPosition(state, currency, knownCurrencies = []
 
   return {
     currency: code,
+    openingBalance,
     totalIncome: roundMoney(totalIncome, dec),
     totalExpenses: roundMoney(totalExpenses, dec),
     totalSavingsDeposits: roundMoney(totalSavingsDeposits, dec),
@@ -280,11 +357,11 @@ export function calculateFinancialPosition(state, currency, knownCurrencies = []
   };
 }
 
-export function calculateAllFinancialPositions(state, currencyCodes = SUPPORTED_CURRENCY_CODES) {
+export function calculateAllFinancialPositions(state, currencyCodes = SUPPORTED_CURRENCY_CODES, options = {}) {
   const known = state?.currencies || [];
   const result = {};
   for (const code of currencyCodes) {
-    result[code] = calculateFinancialPosition(state, code, known);
+    result[code] = calculateFinancialPosition(state, code, known, options);
   }
   return result;
 }
@@ -296,11 +373,19 @@ export function calculateAllFinancialPositions(state, currencyCodes = SUPPORTED_
  * netSyp = availableSYP + debtsOwedToMeSYP - debtsOweSYP
  * netUsd = availableUSD + debtsOwedToMeUSD - debtsOweUSD
  * netWorthUsd = netUsd + (netSyp / exchangeRateUsdToSyp)
+ *
+ * v5 net worth = available (converted) + carried closed-month savings
+ * (converted at CURRENT rate for live valuation; historical reports keep
+ * their frozen rate) + debtsOwedToMe - debtsOwe. Carried savings never
+ * touch availableBalance, so there is no double-count and no subtraction.
  */
 export function calculateUnifiedNetWorthUSD(state, exchangeRateOverride = undefined) {
   const positions = calculateAllFinancialPositions(state, SUPPORTED_CURRENCY_CODES);
   const sypPos = positions.SYP;
   const usdPos = positions.USD;
+  const carriedByCurrency = getCarriedSavingsByCurrency(state, state?.currencies || []);
+  const carriedSyp = roundMoney(carriedByCurrency.SYP || 0, 0);
+  const carriedUsd = roundMoney(carriedByCurrency.USD || 0, 2);
   const rawRate = exchangeRateOverride !== undefined
     ? exchangeRateOverride
     : state?.settings?.exchangeRateUsdToSyp;
@@ -316,6 +401,10 @@ export function calculateUnifiedNetWorthUSD(state, exchangeRateOverride = undefi
       usdPosition: usdPos,
       netSyp: sypPos.netFinancialPosition,
       netUsd: usdPos.netFinancialPosition,
+      carriedSyp,
+      carriedUsd,
+      netSypWithCarried: roundMoney(sypPos.netFinancialPosition + carriedSyp, 0),
+      netUsdWithCarried: roundMoney(usdPos.netFinancialPosition + carriedUsd, 2),
       sypInUsd: null,
       netWorthUsd: null,
       availableUsdEquiv: null,
@@ -324,17 +413,23 @@ export function calculateUnifiedNetWorthUSD(state, exchangeRateOverride = undefi
     };
   }
 
-  const sypInUsdRaw = sypPos.netFinancialPosition / parsedRate;
+  const netSypWithCarried = roundMoney(sypPos.netFinancialPosition + carriedSyp, 0);
+  const netUsdWithCarried = roundMoney(usdPos.netFinancialPosition + carriedUsd, 2);
+  const sypInUsdRaw = netSypWithCarried / parsedRate;
   return {
     hasRate: true,
     exchangeRate: parsedRate,
     exchangeRateUpdatedAt: state?.settings?.exchangeRateUpdatedAt || null,
     sypPosition: sypPos,
     usdPosition: usdPos,
-    netSyp: sypPos.netFinancialPosition,
-    netUsd: usdPos.netFinancialPosition,
+    netSyp: netSypWithCarried,
+    netUsd: netUsdWithCarried,
+    carriedSyp,
+    carriedUsd,
+    netSypWithCarried,
+    netUsdWithCarried,
     sypInUsd: roundMoney(sypInUsdRaw, 2),
-    netWorthUsd: roundMoney(usdPos.netFinancialPosition + sypInUsdRaw, 2),
+    netWorthUsd: roundMoney(netUsdWithCarried + sypInUsdRaw, 2),
     availableUsdEquiv: roundMoney(usdPos.availableBalance + (sypPos.availableBalance / parsedRate), 2),
     debtsOwedToMeUsdEquiv: roundMoney(usdPos.debtsOwedToMe + (sypPos.debtsOwedToMe / parsedRate), 2),
     debtsOweUsdEquiv: roundMoney(usdPos.debtsOwe + (sypPos.debtsOwe / parsedRate), 2)
@@ -422,6 +517,7 @@ export function getExpenseBreakdownByCategory(transactions = [], currency, month
   let total = 0;
 
   for (const tx of transactions) {
+    if (!isExecuted(tx)) continue;
     if (tx.type !== 'expense') continue;
     if (String(tx.currency).toUpperCase() !== targetCurrency) continue;
     if (monthKey && !isDateInMonth(tx.date, monthKey)) continue;
@@ -465,6 +561,7 @@ export function buildRecentActivity(transactions = [], savingsEntries = [], opti
 
   const combined = [
     ...transactions
+      .filter((tx) => isExecuted(tx))
       .filter((tx) => (monthKey ? isDateInMonth(tx.date, monthKey) : true))
       .map((tx) => ({
         id: tx.id,
@@ -473,7 +570,7 @@ export function buildRecentActivity(transactions = [], savingsEntries = [], opti
         amount: tx.amount,
         currency: tx.currency,
         date: tx.date,
-        label: tx.type === 'income' ? (tx.source || 'بدون مصدر') : (tx.category || 'بدون تصنيف'),
+        label: tx.type === 'income' ? (tx.source || 'بدون تصنيف') : (tx.category || 'بدون تصنيف'),
         note: tx.note || '',
         createdAt: tx.createdAt || tx.date
       })),
@@ -548,11 +645,14 @@ export function buildMonthlyReportSnapshot(state, monthKey) {
     monthKey,
     knownCurrencies: currencies
   });
-  const positionsByCurrency = calculateAllFinancialPositions(state, SUPPORTED_CURRENCY_CODES);
+  const { end } = getMonthBounds(monthKey);
+  const positionsByCurrency = calculateAllFinancialPositions(state, SUPPORTED_CURRENCY_CODES, { asOfDate: end });
   const goalProgress = calculateMonthlySavingsGoalProgress(
     state?.savings_entries || [],
     monthKey,
-    state?.settings?.monthlySavingsGoal ?? DEFAULT_MONTHLY_SAVINGS_GOAL,
+    state?.month_closures?.[monthKey]?.status === 'closed'
+      ? state.month_closures[monthKey].goalAmount
+      : (state?.savings_goals?.[monthKey]?.goalAmount ?? state?.settings?.monthlySavingsGoal ?? DEFAULT_MONTHLY_SAVINGS_GOAL),
     state?.settings?.baseCurrency ?? BASE_SAVINGS_CURRENCY,
     currencies,
     exchangeRateUsdToSyp
@@ -562,7 +662,13 @@ export function buildMonthlyReportSnapshot(state, monthKey) {
     .map((conversion) => ({ ...conversion }));
 
   const exchangeRateUpdatedAt = exchangeRateUsdToSyp ? (state?.settings?.exchangeRateUpdatedAt || null) : null;
-  const unifiedNetWorth = calculateUnifiedNetWorthUSD(state, exchangeRateUsdToSyp);
+  const monthEndState = {
+    ...state,
+    month_closures: Object.fromEntries(
+      Object.entries(state?.month_closures || {}).filter(([key, closure]) => closure?.status === 'closed' && key <= monthKey)
+    )
+  };
+  const unifiedNetWorth = calculateUnifiedNetWorthUSD(monthEndState, exchangeRateUsdToSyp);
 
   return {
     id: monthKey,

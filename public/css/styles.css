@@ -1303,6 +1303,23 @@ a {
   background: var(--bg-hover);
 }
 
+.tx-row-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.tx-row-wrap .tx-row {
+  flex: 1;
+  min-width: 0;
+  border-bottom: 0;
+}
+
+.tx-row-wrap:last-child {
+  border-bottom: 0;
+}
+
 .debt-row {
   width: 100%;
   border: 0;

@@ -17,6 +17,11 @@ export function buildJSONBackupPayload(state) {
       savings_entries: state.savings_entries,
       currency_conversions: state.currency_conversions || [],
       debts: state.debts || [],
+      opening_balances: state.opening_balances || [],
+      month_closures: state.month_closures || {},
+      savings_goals: state.savings_goals || {},
+      audit_log: state.audit_log || [],
+      sync_tombstones: state.sync_tombstones || [],
       monthly_reports: state.monthly_reports || {}
     }
   };
@@ -28,7 +33,7 @@ export function buildCSVContent(state) {
 
   for (const tx of state.transactions || []) {
     rows.push([
-      tx.type === 'income' ? 'دخل' : 'مصروف',
+      tx.status === 'planned' ? (tx.type === 'income' ? 'دخل مخطط' : 'مصروف مخطط') : (tx.type === 'income' ? 'دخل' : 'مصروف'),
       tx.date,
       tx.amount,
       tx.currency,
@@ -36,6 +41,11 @@ export function buildCSVContent(state) {
       tx.note || '',
       tx.id
     ]);
+  }
+
+  for (const ob of state.opening_balances || []) {
+    if (ob.active === false) continue;
+    rows.push(['رصيد افتتاحي', ob.date, ob.amount, ob.currency, 'رصيد افتتاحي', ob.note || '', ob.id]);
   }
 
   for (const sv of state.savings_entries || []) {

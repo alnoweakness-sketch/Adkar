@@ -4,18 +4,122 @@
  * When no Firebase configuration is provided (via /api/runtime-config or runtime injection),
  * the application operates seamlessly in LocalStorage mode with zero errors.
  *
- * Firestore paths mirror the approved data model:
+ * Firestore paths (v5 — debts, opening balances, month closures included):
  *   users/{userId}/settings/profile
  *   users/{userId}/transactions/{transactionId}
  *   users/{userId}/savings_entries/{savingId}
  *   users/{userId}/currency_conversions/{conversionId}
+ *   users/{userId}/debts/{debtId}
+ *   users/{userId}/opening_balances/{openingId}
+ *   users/{userId}/month_closures/{monthKey}
  *   users/{userId}/income_sources/{sourceId}
  *   users/{userId}/categories/{categoryId}
  *   users/{userId}/currencies/{currencyCode}
  *   users/{userId}/monthly_reports/{reportId}
+ *   users/{userId}/sync_tombstones/{tombstoneId}
+ *
+ * Sync safety (v5):
+ * - Every entity carries updatedAt (ISO, written at mutation time). Cloud
+ *   documents additionally get serverTimestamp() on updatedAt/createdAt.
+ * - Writes are chunked into batches of <=450 operations (Firestore limit 500).
+ * - Pulls are paginated (orderBy + startAfter, page size 500) — never a blind
+ *   limit(1000) replace. mergeCloudState() is a pure, testable last-write-wins
+ *   merge: newer wins per document; local-only documents are kept; cloud
+ *   tombstones delete local documents only when the tombstone is newer.
+ * - Deletes sync via sync_tombstones plus actual cloud document deletion.
+ * - A failed/partial pull never replaces local state: callers must only adopt
+ *   mergeCloudState() output after pullStateFromCloud() resolves fully.
  */
 
 const FIREBASE_SDK_VERSION = '11.4.0';
+const BATCH_LIMIT = 450;
+const PAGE_SIZE = 500;
+
+function toMillis(value) {
+  if (!value) return 0;
+  if (typeof value === 'number') return value;
+  if (typeof value === 'string') {
+    const ms = Date.parse(value);
+    return Number.isFinite(ms) ? ms : 0;
+  }
+  // Firestore Timestamp-like { seconds, nanoseconds } or { toMillis() }
+  if (typeof value.toMillis === 'function') {
+    try { return value.toMillis(); } catch { return 0; }
+  }
+  if (Number.isFinite(value.seconds)) return value.seconds * 1000;
+  return 0;
+}
+
+/**
+ * Pure LWW merge of cloud documents into local state. Exported for tests.
+ * collections: { transactions: [...], savings_entries: [...], ... } keyed by id field.
+ * Returns a NEW state object; inputs are not mutated.
+ */
+export function mergeCloudState(localState, cloudCollections = {}, cloudTombstones = []) {
+  const result = { ...localState };
+  const tombstoneByKey = new Map();
+  for (const t of cloudTombstones || []) {
+    if (t?.collection && t?.id) tombstoneByKey.set(`${t.collection}:${t.id}`, toMillis(t.deletedAt) || toMillis(t.updatedAt));
+  }
+  const keyFor = (collection, doc) => doc?.id || doc?.code || doc?.month || null;
+
+  for (const [collection, docs] of Object.entries(cloudCollections || {})) {
+    if (!Array.isArray(docs)) continue;
+    const localList = Array.isArray(result[collection]) ? [...result[collection]] : [];
+    const indexByKey = new Map();
+    localList.forEach((doc, i) => {
+      const k = keyFor(collection, doc);
+      if (k) indexByKey.set(String(k), i);
+    });
+    for (const cloudDoc of docs) {
+      const k = keyFor(collection, cloudDoc);
+      if (!k) continue;
+      const keyStr = String(k);
+      const tombstoneMs = tombstoneByKey.get(`${collection}:${keyStr}`) || 0;
+      const cloudMs = toMillis(cloudDoc.updatedAt) || toMillis(cloudDoc.closedAt);
+      if (tombstoneMs && tombstoneMs >= cloudMs) continue; // deleted on cloud, newer than doc
+      if (!indexByKey.has(keyStr)) {
+        indexByKey.set(keyStr, localList.length);
+        localList.push({ ...cloudDoc });
+      } else {
+        const localDoc = localList[indexByKey.get(keyStr)];
+        const localMs = toMillis(localDoc.updatedAt) || toMillis(localDoc.closedAt);
+        if (cloudMs > localMs) localList[indexByKey.get(keyStr)] = { ...cloudDoc };
+      }
+    }
+    // Apply tombstones to local-only docs
+    result[collection] = localList.filter((doc) => {
+      const k = keyFor(collection, doc);
+      if (!k) return true;
+      const tombstoneMs = tombstoneByKey.get(`${collection}:${String(k)}`) || 0;
+      if (!tombstoneMs) return true;
+      const localMs = toMillis(doc.updatedAt) || toMillis(doc.closedAt);
+      return localMs > tombstoneMs;
+    });
+  }
+
+  // month_closures / monthly_reports / savings_goals are maps keyed by month
+  for (const field of ['month_closures', 'monthly_reports', 'savings_goals']) {
+    const cloudMap = cloudCollections?.[field];
+    if (!cloudMap || typeof cloudMap !== 'object') continue;
+    const merged = { ...(result[field] || {}) };
+    for (const [key, cloudDoc] of Object.entries(cloudMap)) {
+      const localDoc = merged[key];
+      if (!localDoc) { merged[key] = { ...cloudDoc }; continue; }
+      const cloudMs = toMillis(cloudDoc.updatedAt) || toMillis(cloudDoc.closedAt) || toMillis(cloudDoc.generatedAt);
+      const localMs = toMillis(localDoc.updatedAt) || toMillis(localDoc.closedAt) || toMillis(localDoc.generatedAt);
+      if (cloudMs > localMs) merged[key] = { ...cloudDoc };
+    }
+    result[field] = merged;
+  }
+
+  if (cloudCollections?.settings && typeof cloudCollections.settings === 'object') {
+    const localMs = toMillis(localState?.settings?.updatedAt);
+    const cloudMs = toMillis(cloudCollections.settings.updatedAt);
+    if (cloudMs > localMs) result.settings = { ...localState.settings, ...cloudCollections.settings };
+  }
+  return result;
+}
 
 export class FirebaseAdapter {
   constructor() {
@@ -26,6 +130,8 @@ export class FirebaseAdapter {
     this.db = null;
     this.sdk = null;
     this.currentUser = null;
+    this.lastSyncAt = null;
+    this.lastSyncError = null;
   }
 
   async detectRuntimeConfig() {
@@ -96,6 +202,10 @@ export class FirebaseAdapter {
     });
   }
 
+  collectionPath(uid, name) {
+    return ['users', uid, name];
+  }
+
   async syncStateToCloud(state) {
     const init = await this.initialize();
     if (!init.ready) throw new Error(init.reason);
@@ -103,62 +213,101 @@ export class FirebaseAdapter {
 
     const { fsMod } = this.sdk;
     const uid = this.currentUser.uid;
-    const batch = fsMod.writeBatch(this.db);
 
-    const upsertWithTimestamps = async (ref, docData, { timestampField = 'updatedAt', createdField = 'createdAt' } = {}) => {
-      const snap = await fsMod.getDoc(ref);
+    const ops = []; // { ref, data } upserts, then deletes applied via chunked batches
+    const deletes = [];
+    const pushDoc = (collection, docId, docData, opts = {}) => {
+      const ref = fsMod.doc(this.db, 'users', uid, collection, docId);
       const clean = { ...docData, ownerUid: uid };
-      if (snap.exists()) {
-        if (createdField && snap.data()[createdField]) {
-          clean[createdField] = snap.data()[createdField];
+      // Firestore rules require timestamp types for createdAt/updatedAt/generatedAt.
+      // Local entities store ISO strings; convert them (and any existing Timestamp
+      // values pass through untouched). This preserves LWW ordering semantics.
+      const toTs = (v) => {
+        if (typeof v === 'string') {
+          const ms = Date.parse(v);
+          if (Number.isFinite(ms) && typeof fsMod.Timestamp?.fromMillis === 'function') return fsMod.Timestamp.fromMillis(ms);
         }
-        clean[timestampField] = fsMod.serverTimestamp();
-        batch.set(ref, clean);
-      } else {
-        if (createdField) clean[createdField] = fsMod.serverTimestamp();
-        clean[timestampField] = fsMod.serverTimestamp();
-        batch.set(ref, clean);
+        return v;
+      };
+      for (const field of ['createdAt', 'updatedAt', 'generatedAt']) {
+        if (field in clean) clean[field] = toTs(clean[field]);
       }
+      if (opts.skipTimestamps && 'generatedAt' in clean) {
+        // Reports keep their frozen generation time (as a Timestamp for rules).
+        clean.generatedAt = toTs(clean.generatedAt);
+      }
+      if (!opts.skipTimestamps) {
+        if (opts.timestampField !== null) clean[opts.timestampField || 'updatedAt'] = fsMod.serverTimestamp();
+        if (opts.createdField !== null && !clean[opts.createdField || 'createdAt']) {
+          clean[opts.createdField || 'createdAt'] = fsMod.serverTimestamp();
+        }
+      }
+      ops.push({ ref, data: clean });
     };
 
-    const jobs = [];
-    jobs.push(upsertWithTimestamps(fsMod.doc(this.db, 'users', uid, 'settings', 'profile'), state.settings));
-
-    for (const c of state.currencies || []) {
-      jobs.push(upsertWithTimestamps(fsMod.doc(this.db, 'users', uid, 'currencies', c.code), c));
+    pushDoc('settings', 'profile', state.settings || {});
+    for (const c of state.currencies || []) pushDoc('currencies', c.code, c);
+    for (const cat of state.categories || []) pushDoc('categories', cat.id, cat);
+    for (const src of state.income_sources || []) pushDoc('income_sources', src.id, src);
+    for (const tx of state.transactions || []) pushDoc('transactions', tx.id, tx);
+    for (const sv of state.savings_entries || []) pushDoc('savings_entries', sv.id, sv);
+    for (const conversion of state.currency_conversions || []) pushDoc('currency_conversions', conversion.id, conversion);
+    for (const debt of state.debts || []) pushDoc('debts', debt.id, debt);
+    for (const ob of state.opening_balances || []) pushDoc('opening_balances', ob.id, ob);
+    for (const closure of Object.values(state.month_closures || {})) {
+      if (closure?.month) pushDoc('month_closures', closure.month, closure);
     }
-    for (const cat of state.categories || []) {
-      jobs.push(upsertWithTimestamps(fsMod.doc(this.db, 'users', uid, 'categories', cat.id), cat));
+    for (const goalKey of Object.keys(state.savings_goals || {})) {
+      // goals ride inside the profile-adjacent collection via month key docs
+      pushDoc('savings_goals', goalKey, { id: goalKey, month: goalKey, ...state.savings_goals[goalKey] }, { createdField: null });
     }
-    for (const src of state.income_sources || []) {
-      jobs.push(upsertWithTimestamps(fsMod.doc(this.db, 'users', uid, 'income_sources', src.id), src));
-    }
-    for (const tx of state.transactions || []) {
-      jobs.push(upsertWithTimestamps(fsMod.doc(this.db, 'users', uid, 'transactions', tx.id), tx));
-    }
-    for (const sv of state.savings_entries || []) {
-      jobs.push(upsertWithTimestamps(fsMod.doc(this.db, 'users', uid, 'savings_entries', sv.id), sv));
-    }
-    for (const conversion of state.currency_conversions || []) {
-      jobs.push(upsertWithTimestamps(fsMod.doc(this.db, 'users', uid, 'currency_conversions', conversion.id), conversion));
-    }
-    const conversionCollection = fsMod.collection(this.db, 'users', uid, 'currency_conversions');
-    const cloudConversions = await fsMod.getDocs(fsMod.query(conversionCollection, fsMod.limit(1000)));
-    const localConversionIds = new Set((state.currency_conversions || []).map((conversion) => conversion.id));
-    const deletedConversions = cloudConversions.docs.filter((conversion) => !localConversionIds.has(conversion.id));
     for (const rep of Object.values(state.monthly_reports || {})) {
-      jobs.push(
-        upsertWithTimestamps(fsMod.doc(this.db, 'users', uid, 'monthly_reports', rep.id), rep, {
-          timestampField: 'generatedAt',
-          createdField: null
-        })
-      );
+      pushDoc('monthly_reports', rep.id, rep, { timestampField: 'generatedAt', createdField: null, skipTimestamps: true });
+    }
+    for (const t of state.sync_tombstones || []) {
+      if (t?.collection && t?.id) {
+        const tombId = `${t.collection}_${t.id}`;
+        pushDoc('sync_tombstones', tombId, { id: tombId, collection: t.collection, targetId: t.id, deletedAt: t.deletedAt || new Date().toISOString() }, { createdField: null });
+        deletes.push(fsMod.doc(this.db, 'users', uid, t.collection, t.id));
+      }
     }
 
-    await Promise.all(jobs);
-    await batch.commit();
-    await Promise.all(deletedConversions.map((conversion) => fsMod.deleteDoc(conversion.ref)));
-    return { syncedAt: new Date().toISOString() };
+    // Chunked commits (Firestore writeBatch limit is 500)
+    try {
+      for (let i = 0; i < ops.length; i += BATCH_LIMIT) {
+        const batch = fsMod.writeBatch(this.db);
+        for (const op of ops.slice(i, i + BATCH_LIMIT)) batch.set(op.ref, op.data);
+        await batch.commit();
+      }
+      for (let i = 0; i < deletes.length; i += BATCH_LIMIT) {
+        const batch = fsMod.writeBatch(this.db);
+        for (const ref of deletes.slice(i, i + BATCH_LIMIT)) batch.delete(ref);
+        await batch.commit();
+      }
+    } catch (err) {
+      this.lastSyncError = String(err?.message || err);
+      throw err;
+    }
+    this.lastSyncAt = new Date().toISOString();
+    this.lastSyncError = null;
+    return { syncedAt: this.lastSyncAt, operations: ops.length + deletes.length };
+  }
+
+  async fetchCollectionPaginated(collectionName) {
+    const { fsMod } = this.sdk;
+    const uid = this.currentUser.uid;
+    const baseRef = fsMod.collection(this.db, 'users', uid, collectionName);
+    const all = [];
+    let lastDoc = null;
+    for (;;) {
+      const constraints = [fsMod.orderBy('__name__'), fsMod.limit(PAGE_SIZE)];
+      if (lastDoc) constraints.push(fsMod.startAfter(lastDoc));
+      const snap = await fsMod.getDocs(fsMod.query(baseRef, ...constraints));
+      for (const d of snap.docs) all.push({ id: d.id, ...d.data() });
+      if (snap.docs.length < PAGE_SIZE) break;
+      lastDoc = snap.docs[snap.docs.length - 1];
+    }
+    return all;
   }
 
   async pullStateFromCloud() {
@@ -168,31 +317,50 @@ export class FirebaseAdapter {
 
     const { fsMod } = this.sdk;
     const uid = this.currentUser.uid;
-    const [profileSnap, curSnap, catSnap, srcSnap, txSnap, svSnap, conversionSnap, repSnap] = await Promise.all([
-      fsMod.getDoc(fsMod.doc(this.db, 'users', uid, 'settings', 'profile')),
-      fsMod.getDocs(fsMod.query(fsMod.collection(this.db, 'users', uid, 'currencies'), fsMod.limit(50))),
-      fsMod.getDocs(fsMod.query(fsMod.collection(this.db, 'users', uid, 'categories'), fsMod.limit(100))),
-      fsMod.getDocs(fsMod.query(fsMod.collection(this.db, 'users', uid, 'income_sources'), fsMod.limit(100))),
-      fsMod.getDocs(fsMod.query(fsMod.collection(this.db, 'users', uid, 'transactions'), fsMod.limit(1000))),
-      fsMod.getDocs(fsMod.query(fsMod.collection(this.db, 'users', uid, 'savings_entries'), fsMod.limit(1000))),
-      fsMod.getDocs(fsMod.query(fsMod.collection(this.db, 'users', uid, 'currency_conversions'), fsMod.limit(1000))),
-      fsMod.getDocs(fsMod.query(fsMod.collection(this.db, 'users', uid, 'monthly_reports'), fsMod.limit(60)))
-    ]);
+    const profileSnap = await fsMod.getDoc(fsMod.doc(this.db, 'users', uid, 'settings', 'profile'));
 
+    const [currencies, categories, income_sources, transactions, savings_entries, currency_conversions, debts, opening_balances, monthClosuresList, savingsGoalsList, repList, tombstoneList] =
+      await Promise.all([
+        this.fetchCollectionPaginated('currencies'),
+        this.fetchCollectionPaginated('categories'),
+        this.fetchCollectionPaginated('income_sources'),
+        this.fetchCollectionPaginated('transactions'),
+        this.fetchCollectionPaginated('savings_entries'),
+        this.fetchCollectionPaginated('currency_conversions'),
+        this.fetchCollectionPaginated('debts'),
+        this.fetchCollectionPaginated('opening_balances'),
+        this.fetchCollectionPaginated('month_closures'),
+        this.fetchCollectionPaginated('savings_goals').catch(() => []),
+        this.fetchCollectionPaginated('monthly_reports'),
+        this.fetchCollectionPaginated('sync_tombstones').catch(() => [])
+      ]);
+
+    const month_closures = {};
+    for (const c of monthClosuresList) month_closures[c.month || c.id] = c;
+    const savings_goals = {};
+    for (const g of savingsGoalsList) savings_goals[g.month || g.id] = g;
     const monthly_reports = {};
-    repSnap.docs.forEach((d) => {
-      monthly_reports[d.id] = { id: d.id, ...d.data() };
-    });
+    for (const r of repList) monthly_reports[r.id] = r;
+    const sync_tombstones = tombstoneList.map((t) => ({
+      collection: t.collection,
+      id: t.targetId || t.id,
+      deletedAt: typeof t.deletedAt === 'string' ? t.deletedAt : (t.deletedAt?.toDate ? t.deletedAt.toDate().toISOString() : new Date().toISOString())
+    }));
 
     return {
       userId: uid,
       settings: profileSnap.exists() ? profileSnap.data() : undefined,
-      currencies: curSnap.docs.map((d) => d.data()),
-      categories: catSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
-      income_sources: srcSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
-      transactions: txSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
-      savings_entries: svSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
-      currency_conversions: conversionSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
+      currencies,
+      categories,
+      income_sources,
+      transactions,
+      savings_entries,
+      currency_conversions,
+      debts,
+      opening_balances,
+      month_closures,
+      savings_goals,
+      sync_tombstones,
       monthly_reports
     };
   }

@@ -47,7 +47,7 @@ import {
   renderSettingsView,
   renderTransactionsView
 } from '../public/js/ui/views.js';
-import { FirebaseAdapter } from '../public/js/services/firebase-adapter.js';
+import { FirebaseAdapter, mergeCloudState } from '../public/js/services/firebase-adapter.js';
 
 function installMockLocalStorage() {
   const store = new Map();
@@ -179,7 +179,7 @@ test('Financial engine isolates SYP and USD and never double-counts savings as e
   assert.equal(usdGoal.savedAmount, 1800000);
 });
 
-test('Real currency conversion works in both directions, validates available cash, persists, and edits/deletes reversibly', () => {
+test('Real currency conversion works in both directions, validates available cash, persists, and edits/deletes reversibly', async (t) => {
   installMockLocalStorage();
   const repo = new LocalStorageRepository('adkar_conversion_test');
   const state = repo.load();
@@ -252,7 +252,7 @@ test('Real currency conversion works in both directions, validates available cas
     knownCurrencies: state.currencies
   });
 
-  test('Firebase sync removes cloud currency conversions deleted locally', async () => {
+  await t.test('Firebase sync removes cloud currency conversions deleted locally', async () => {
     const deletedPaths = [];
     const batch = { set() {}, async commit() {} };
     const remoteConversions = ['kept', 'removed'].map((id) => ({
@@ -278,12 +278,20 @@ test('Real currency conversion works in both directions, validates available cas
     adapter.currentUser = { uid: 'user-1' };
     adapter.sdk = { fsMod };
 
+    const deletedBatchPaths = [];
+    adapter.sdk.fsMod.writeBatch = () => ({
+      set() {},
+      delete(ref) { deletedBatchPaths.push(ref.path); },
+      async commit() {}
+    });
     await adapter.syncStateToCloud({
       settings: { id: 'profile' },
-      currency_conversions: [{ id: 'kept' }]
+      currency_conversions: [{ id: 'kept' }],
+      sync_tombstones: [{ collection: 'currency_conversions', id: 'removed', deletedAt: '2026-12-01T00:00:00.000Z' }]
     });
 
-    assert.deepEqual(deletedPaths, ['users/user-1/currency_conversions/removed']);
+    assert.deepEqual(deletedBatchPaths, ['users/user-1/currency_conversions/removed']);
+    assert.deepEqual(deletedPaths, []);
   });
   assert.equal(transferAgg.SYP.income, 3000000);
   assert.equal(transferAgg.SYP.expenses, 0);
@@ -752,7 +760,7 @@ test('Schema migration to v4 preserves old savings, creates restorable backups, 
 
   const repo = new LocalStorageRepository('adkar_v2_mig_test');
   const upgraded = repo.load();
-  assert.equal(upgraded.schemaVersion, 4);
+  assert.equal(upgraded.schemaVersion, 5);
   assert.equal(upgraded.savings_entries[0].direction, 'deposit');
   assert.equal(upgraded.debts[0].affectsBalance, false);
 
@@ -992,4 +1000,133 @@ test('Dashboard UI renders M3 Hero USD Net Worth, manual exchange rate link, KPI
   assert.equal(html.includes('kpi-icon'), true);
   assert.equal(html.includes('300,000'), true);
   assert.equal(html.includes('tx-row-icon'), true);
+});
+
+test('v5: opening balances, planned isolation, month close/reopen idempotency, mandatory net-worth example', () => {
+  installMockLocalStorage();
+  const repo = new LocalStorageRepository('adkar_v5_test');
+  const state = repo.load();
+  assert.equal(state.schemaVersion, 5);
+  assert.deepEqual(state.opening_balances, []);
+  assert.deepEqual(state.month_closures, {});
+
+  // Opening balance is not income and does not enter monthly aggregates
+  repo.upsertOpeningBalance(state, { currency: 'SYP', amount: 1000000, date: '2026-11-01', note: '' });
+  repo.upsertOpeningBalance(state, { currency: 'SYP', amount: 1000000, date: '2026-11-01', note: 'again' });
+  assert.equal(state.opening_balances.filter((o) => o.currency === 'SYP' && o.active !== false).length, 1);
+  let pos = calculateFinancialPosition(state, 'SYP', state.currencies);
+  assert.equal(pos.openingBalance, 1000000);
+  assert.equal(pos.availableBalance, 1000000);
+  assert.equal(pos.totalIncome, 0);
+  assert.equal(aggregateByCurrency(state.transactions, state.savings_entries, { monthKey: '2026-11', knownCurrencies: state.currencies }).SYP.income, 0);
+
+  // Planned transaction does not affect balance until confirmed; confirm does not duplicate
+  const planned = repo.addTransaction(state, { type: 'expense', amount: 200000, currency: 'SYP', date: '2026-11-10', category: 'الطعام', note: '', status: 'planned' });
+  assert.equal(planned.status, 'planned');
+  assert.equal(calculateFinancialPosition(state, 'SYP', state.currencies).availableBalance, 1000000);
+  assert.equal(aggregateByCurrency(state.transactions, state.savings_entries, { monthKey: '2026-11', knownCurrencies: state.currencies }).SYP.expenses, 0);
+  assert.equal(repo.confirmPlannedTransaction(state, planned.id).ok, true);
+  assert.equal(repo.confirmPlannedTransaction(state, planned.id).alreadyExecuted, true);
+  assert.equal(state.transactions.filter((t) => t.id === planned.id).length, 1);
+  assert.equal(calculateFinancialPosition(state, 'SYP', state.currencies).availableBalance, 800000);
+
+  // Savings during month do not touch available
+  repo.addSaving(state, { direction: 'deposit', amount: 300000, currency: 'SYP', date: '2026-11-15', note: '' });
+  assert.equal(calculateFinancialPosition(state, 'SYP', state.currencies).availableBalance, 800000);
+
+  // Close month: carried savings enter net worth once; close is idempotent
+  const closed = repo.closeMonth(state, '2026-11');
+  assert.equal(closed.ok, true);
+  assert.equal(closed.closure.carriedByCurrency.SYP, 300000);
+  const again = repo.closeMonth(state, '2026-11');
+  assert.equal(again.alreadyClosed, true);
+  assert.equal(again.closure.closureId, closed.closure.closureId);
+  assert.equal(calculateFinancialPosition(state, 'SYP', state.currencies).availableBalance, 800000);
+  const nw = calculateUnifiedNetWorthUSD(state, 10000);
+  // available 800k + carried 300k = 1,100,000 SYP => 110 USD
+  assert.equal(nw.carriedSyp, 300000);
+  assert.equal(nw.netSyp, 1100000);
+  assert.equal(nw.netWorthUsd, 110);
+
+  // Mandatory spec example on a clean state: available 1,000,000 SYP, carried 300,000, owe 100,000 => net SYP 1,200,000, available stays 1,000,000
+  const repo2 = new LocalStorageRepository('adkar_v5_example_test');
+  const s2 = repo2.load();
+  repo2.upsertOpeningBalance(s2, { currency: 'SYP', amount: 1000000, date: '2026-11-01', note: '' });
+  repo2.addSaving(s2, { direction: 'deposit', amount: 300000, currency: 'SYP', date: '2026-11-05', note: '' });
+  repo2.addDebt(s2, { personName: 'دائن', direction: 'owe', affectsBalance: false, amount: 100000, currency: 'SYP', date: '2026-11-06', note: '' });
+  repo2.closeMonth(s2, '2026-11');
+  const p2 = calculateFinancialPosition(s2, 'SYP', s2.currencies);
+  assert.equal(p2.availableBalance, 1000000);
+  assert.equal(p2.debtsOwe, 100000);
+  const nw2 = calculateUnifiedNetWorthUSD(s2, 10000);
+  assert.equal(nw2.netSyp, 1200000);
+  assert.equal(nw2.netWorthUsd, 120);
+
+  // Per-month goal independence
+  repo2.setSavingsGoalForMonth(s2, '2026-12', 500000, 'SYP');
+  assert.equal(repo2.getSavingsGoalForMonth(s2, '2026-12').goalAmount, 500000);
+  assert.equal(repo2.getSavingsGoalForMonth(s2, '2026-11').goalAmount, 300000);
+
+  // Reopen blocked when a later month is closed (Gemini critical finding, verified)
+  repo2.closeMonth(s2, '2026-12');
+  assert.equal(repo2.reopenMonth(s2, '2026-11').ok, false);
+  assert.equal(repo2.reopenMonth(s2, '2026-12').ok, true);
+  assert.equal(repo2.reopenMonth(s2, '2026-11').ok, true);
+  assert.equal(calculateUnifiedNetWorthUSD(s2, 10000).carriedSyp, 0);
+
+  // Close blocked with planned transactions in month
+  repo2.addTransaction(s2, { type: 'income', amount: 5000, currency: 'SYP', date: '2027-01-05', source: 'الراتب', note: '', status: 'planned' });
+  assert.equal(repo2.closeMonth(s2, '2027-01').ok, false);
+
+  // Backup validation includes v5 fields; double import idempotent via replaceAll normalize (same ids)
+  const backup = buildJSONBackupPayload(s2);
+  const checked = validateBackupPayload(backup);
+  assert.equal(checked.valid, true);
+  assert.equal(checked.summary.openingBalances, 1);
+});
+
+test('v5: month-end report positions are as-of month end, not current', () => {
+  installMockLocalStorage();
+  const repo = new LocalStorageRepository('adkar_v5_report_test');
+  const state = repo.load();
+  repo.addTransaction(state, { type: 'income', amount: 100000, currency: 'SYP', date: '2026-11-10', source: 'الراتب', note: '' });
+  repo.addTransaction(state, { type: 'income', amount: 999000, currency: 'SYP', date: '2026-12-10', source: 'الراتب', note: '' });
+  const snap = buildMonthlyReportSnapshot(state, '2026-11');
+  assert.equal(snap.positionsByCurrency.SYP.availableBalance, 100000);
+});
+
+test('v5: Firebase LWW merge keeps newer local, adopts newer cloud, applies tombstones, never blind-replaces', () => {
+  const local = {
+    transactions: [
+      { id: 'tx_local_newer', amount: 111, updatedAt: '2026-12-20T00:00:00.000Z' },
+      { id: 'tx_cloud_newer', amount: 111, updatedAt: '2026-12-01T00:00:00.000Z' },
+      { id: 'tx_local_only', amount: 222, updatedAt: '2026-12-01T00:00:00.000Z' },
+      { id: 'tx_deleted_cloud', amount: 333, updatedAt: '2026-12-01T00:00:00.000Z' }
+    ],
+    debts: [{ id: 'dbt_1', amount: 500, updatedAt: '2026-12-01T00:00:00.000Z' }],
+    month_closures: {},
+    monthly_reports: {},
+    settings: { updatedAt: '2026-12-05T00:00:00.000Z', monthlySavingsGoal: 300000 }
+  };
+  const cloud = {
+    transactions: [
+      { id: 'tx_local_newer', amount: 999, updatedAt: '2026-12-10T00:00:00.000Z' },
+      { id: 'tx_cloud_newer', amount: 999, updatedAt: '2026-12-25T00:00:00.000Z' },
+      { id: 'tx_cloud_only', amount: 444, updatedAt: '2026-12-01T00:00:00.000Z' }
+    ],
+    debts: [{ id: 'dbt_1', amount: 777, updatedAt: '2026-12-25T00:00:00.000Z' }],
+    settings: { updatedAt: '2026-12-01T00:00:00.000Z', monthlySavingsGoal: 1 }
+  };
+  const tombstones = [{ collection: 'transactions', id: 'tx_deleted_cloud', deletedAt: '2026-12-26T00:00:00.000Z' }];
+  const merged = mergeCloudState(local, cloud, tombstones);
+  const byId = Object.fromEntries(merged.transactions.map((x) => [x.id, x]));
+  assert.equal(byId.tx_local_newer.amount, 111);
+  assert.equal(byId.tx_cloud_newer.amount, 999);
+  assert.equal(byId.tx_local_only.amount, 222);
+  assert.equal(byId.tx_cloud_only.amount, 444);
+  assert.equal(byId.tx_deleted_cloud, undefined);
+  assert.equal(merged.debts[0].amount, 777);
+  assert.equal(merged.settings.monthlySavingsGoal, 300000);
+  // inputs not mutated
+  assert.equal(local.transactions[1].amount, 111);
 });
